@@ -44,7 +44,12 @@ jobs:
     strategy:
       matrix:
         include:
-          - os: ubuntu-latest
+          # Built on an older Ubuntu so the bundled glibc requirement stays
+          # low enough to run on most users' systems — a build made on
+          # ubuntu-latest links against whatever (newer) glibc that image
+          # ships, and fails to even start anywhere older with
+          # "GLIBC_x.xx not found".
+          - os: ubuntu-22.04
             platform: linux
             artifact: vidfit
           - os: windows-latest
