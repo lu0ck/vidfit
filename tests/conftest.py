@@ -72,6 +72,45 @@ def not_a_video(tmp_path_factory):
     return path
 
 
+@pytest.fixture(scope="session")
+def _big_video_source(tmp_path_factory):
+    path = tmp_path_factory.mktemp("media") / "big.mp4"
+    args = [
+        str(ffmpeg()),
+        "-v",
+        "quiet",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=duration=5:size=640x480:rate=30",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=5",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        str(path),
+    ]
+    subprocess.run(args, check=True)
+    return path
+
+
+@pytest.fixture
+def big_video(_big_video_source, tmp_path):
+    """A video large enough that compressing it to a small limit is
+    meaningful. Copied per-test since tests rename/write next to it."""
+    dst = tmp_path / "big.mp4"
+    dst.write_bytes(_big_video_source.read_bytes())
+    return dst
+
+
 @pytest.fixture
 def make_video():
     """Factory fixture: make_video(tmp_path, duration=0) -> Path.
