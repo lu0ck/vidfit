@@ -2,6 +2,16 @@ from vidfit.ffmpeg_path import FfmpegMissing
 from vidfit.gui.main_window import MainWindow
 
 
+def test_compress_button_updates_rows(qtbot, big_video):
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.add_files([big_video])
+    with qtbot.waitSignal(w.finished, timeout=120_000):
+        w.compress_button.click()
+    assert "MB" in w.file_list.item(0).text()
+    assert w.compress_button.isEnabled() is True
+
+
 def test_window_accepts_dropped_files(qtbot, sample_video, not_a_video):
     w = MainWindow()
     qtbot.addWidget(w)
