@@ -31,6 +31,9 @@ class MainWindow(QMainWindow):
         super().__init__()
         self._thread: QThread | None = None
         self._worker: CompressWorker | None = None
+        self._busy = False
+        self._done_indices: set[int] = set()
+        self._pending_map: list[int] = []
         self.setWindowTitle("VidFit")
         self.setAcceptDrops(True)
         self.queue: list[Path] = []
@@ -92,21 +95,39 @@ class MainWindow(QMainWindow):
         event.acceptProposedAction()
 
     def _start_compress(self) -> None:
-        if not self.queue:
+        if self._busy:
+            return  # a run is already in progress; ignore a stray click
+
+        self._pending_map = [i for i in range(len(self.queue)) if i not in self._done_indices]
+        if not self._pending_map:
+            # Nothing new to do: still report "finished" so the UI state
+            # (and anything waiting on this signal) resolves normally.
+            self.finished.emit()
             return
+
+        self._busy = True
         self.compress_button.setEnabled(False)
         self.limit_spin.setEnabled(False)
 
+        pending_files = [self.queue[i] for i in self._pending_map]
         self._thread = QThread()
-        self._worker = CompressWorker(list(self.queue), self.limit_bytes())
+        self._worker = CompressWorker(pending_files, self.limit_bytes())
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
+        self._worker.progress.connect(self._on_progress)
         self._worker.job_done.connect(self._on_job_done)
         self._worker.all_done.connect(self._on_all_done)
-        self._worker.all_done.connect(self._thread.quit)
         self._thread.start()
 
-    def _on_job_done(self, index: int, result) -> None:
+    def _on_progress(self, local_index: int, fraction: float) -> None:
+        index = self._pending_map[local_index]
+        item = self.file_list.item(index)
+        name = self.queue[index].name
+        item.setText(f"{name} — {fraction * 100:.0f}%")
+
+    def _on_job_done(self, local_index: int, result) -> None:
+        index = self._pending_map[local_index]
+        self._done_indices.add(index)
         item = self.file_list.item(index)
         name = self.queue[index].name
         if result.status is JobStatus.DONE:
@@ -118,6 +139,30 @@ class MainWindow(QMainWindow):
             item.setText(f"{name} — falhou: {result.message}")
 
     def _on_all_done(self) -> None:
+        # The worker's run() has already returned (that's what all_done
+        # means), so its thread's event loop has nothing left to do —
+        # quit()+wait() here is a prompt, synchronous join, not a wait on
+        # more work. Doing this here, in the same call that reports
+        # "finished", guarantees the thread is fully stopped by the time
+        # anyone reacts to that signal — including this window itself
+        # being closed or destroyed right after. A separate
+        # all_done -> thread.quit connection would only queue the quit
+        # for later, racing whoever's waiting on "finished".
+        if self._thread is not None:
+            self._thread.quit()
+            self._thread.wait()
+            self._thread = None
+        self._worker = None
+        self._busy = False
         self.compress_button.setEnabled(True)
         self.limit_spin.setEnabled(True)
         self.finished.emit()
+
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        if self._busy:
+            if self._worker is not None:
+                self._worker.cancel()
+            if self._thread is not None:
+                self._thread.quit()
+                self._thread.wait(15_000)
+        event.accept()

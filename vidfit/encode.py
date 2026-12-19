@@ -65,7 +65,8 @@ def _drain_stderr(stream, sink: list[str]) -> None:
 
 
 def _run_pass(args: list[str], duration: float, progress_range: tuple[float, float],
-              on_progress: Callable[[float], None] | None) -> None:
+              on_progress: Callable[[float], None] | None,
+              on_process: Callable[[subprocess.Popen], None] | None = None) -> None:
     args = args + ["-progress", "pipe:1", "-nostats"]
     process = subprocess.Popen(
         args,
@@ -77,6 +78,8 @@ def _run_pass(args: list[str], duration: float, progress_range: tuple[float, flo
         errors="replace",
         creationflags=STARTUP_FLAGS,
     )
+    if on_process is not None:
+        on_process(process)
     low, high = progress_range
 
     stderr_sink: list[str] = []
@@ -112,6 +115,7 @@ def encode(
     plan: EncodePlan,
     *,
     on_progress: Callable[[float], None] | None = None,
+    on_process: Callable[[subprocess.Popen], None] | None = None,
 ) -> None:
     # encode()'s only documented failure is EncodeFailed: a source probe()
     # can't make sense of is, from this function's point of view, a failed
@@ -125,7 +129,7 @@ def encode(
         passlogfile = Path(tmp) / "pass"
 
         pass1 = _base_args(src, plan, passlogfile, 1) + ["-an", "-f", "null", os.devnull]
-        _run_pass(pass1, duration, (0.0, 0.5), on_progress)
+        _run_pass(pass1, duration, (0.0, 0.5), on_progress, on_process)
 
         pass2 = _base_args(src, plan, passlogfile, 2)
         if plan.audio_kbps > 0:
@@ -135,7 +139,7 @@ def encode(
         # (or no suffix) must still come out as MP4, not whatever ffmpeg
         # would guess from the filename.
         pass2 += ["-f", "mp4", "-movflags", "+faststart", str(dst)]
-        _run_pass(pass2, duration, (0.5, 1.0), on_progress)
+        _run_pass(pass2, duration, (0.5, 1.0), on_progress, on_process)
 
     if on_progress is not None:
         on_progress(1.0)

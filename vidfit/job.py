@@ -51,6 +51,7 @@ def run_job(
     limit_bytes: int,
     *,
     on_progress: Callable[[float], None] | None = None,
+    on_process: Callable[[object], None] | None = None,
 ) -> JobResult:
     try:
         info = probe(src)
@@ -65,7 +66,7 @@ def run_job(
     for fill in (0.95, RETRY_FILL):
         try:
             plan = build_plan(info, limit_bytes, fill=fill)
-            encode(src, dst, plan, on_progress=on_progress)
+            encode(src, dst, plan, on_progress=on_progress, on_process=on_process)
         except (BudgetTooSmall, EncodeFailed) as exc:
             dst.unlink(missing_ok=True)
             return JobResult(JobStatus.FAILED, src, None, None, str(exc))

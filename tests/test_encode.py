@@ -82,6 +82,18 @@ def test_run_pass_does_not_read_from_the_controlling_terminal(monkeypatch, tmp_p
     assert captured.get("stdin") == subprocess.DEVNULL
 
 
+def test_encode_calls_on_process_with_each_pass_popen_handle(sample_video, tmp_path):
+    seen = []
+    encode(
+        sample_video,
+        tmp_path / "out.mp4",
+        EncodePlan(160, 120, 30, 200, 96),
+        on_process=seen.append,
+    )
+    assert len(seen) == 2  # one Popen per ffmpeg pass
+    assert all(hasattr(p, "terminate") for p in seen)
+
+
 def test_run_pass_decodes_output_as_utf8_regardless_of_locale(monkeypatch):
     # ffmpeg/ffprobe always emit UTF-8. Without `encoding="utf-8"` pinned
     # explicitly, Python decodes with the OS's locale/codepage instead —

@@ -39,6 +39,12 @@ def test_run_job_skips_file_already_under_limit(sample_video):
     assert result.output is None
 
 
+def test_run_job_forwards_on_process_to_encode(big_video):
+    seen = []
+    run_job(big_video, 300_000, on_process=seen.append)
+    assert len(seen) == 2  # one Popen per ffmpeg pass
+
+
 def test_run_job_outputs_mp4_for_a_webm_source(webm_video):
     result = run_job(webm_video, 300_000)
     assert result.status is JobStatus.DONE
@@ -62,7 +68,7 @@ def test_run_job_retries_then_fails_when_output_stays_over_limit(
 ):
     calls = []
 
-    def fake_encode(src, dst, plan, on_progress=None):
+    def fake_encode(src, dst, plan, on_progress=None, on_process=None):
         calls.append(plan.video_kbps)
         dst.write_bytes(b"x" * 500_000)
 

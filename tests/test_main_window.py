@@ -1,3 +1,5 @@
+import pytest
+
 from vidfit.ffmpeg_path import FfmpegMissing
 from vidfit.gui.main_window import MainWindow
 
@@ -10,6 +12,53 @@ def test_compress_button_updates_rows(qtbot, big_video):
         w.compress_button.click()
     assert "MB" in w.file_list.item(0).text()
     assert w.compress_button.isEnabled() is True
+
+
+def test_progress_updates_show_a_percentage(qtbot, big_video):
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.add_files([big_video])
+    w._pending_map = [0]  # as _start_compress would set it for an active run
+    w._on_progress(0, 0.42)
+    assert "42%" in w.file_list.item(0).text()
+
+
+def test_second_click_does_not_reprocess_already_finished_files(qtbot, big_video):
+    # A small limit forces an actual DONE compression (not a skip), so a
+    # re-run would be observable as a second "(0MB)"-suffixed output file
+    # and a changed row text (output_path_for adds a " 2" counter).
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.add_files([big_video])
+    w.limit_spin.setValue(1)  # 1_000_000 bytes
+
+    with qtbot.waitSignal(w.finished, timeout=30_000):
+        w.compress_button.click()
+    first_text = w.file_list.item(0).text()
+    outputs_after_first = list(big_video.parent.glob("* (*MB)*.mp4"))
+
+    with qtbot.waitSignal(w.finished, timeout=30_000):
+        w.compress_button.click()
+    assert w.file_list.item(0).text() == first_text
+    assert list(big_video.parent.glob("* (*MB)*.mp4")) == outputs_after_first
+
+
+@pytest.mark.timeout(30)
+def test_closing_the_window_during_compress_does_not_leave_a_running_thread(
+    qtbot, big_video
+):
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.add_files([big_video])
+    w.compress_button.click()
+
+    for _ in range(500):
+        if w._thread is not None and w._thread.isRunning():
+            break
+        qtbot.wait(10)
+
+    w.close()
+    assert w._thread is None or not w._thread.isRunning()
 
 
 def test_window_accepts_dropped_files(qtbot, sample_video, not_a_video):
