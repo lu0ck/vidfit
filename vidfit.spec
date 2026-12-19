@@ -11,12 +11,13 @@ from pathlib import Path
 
 block_cipher = None
 
+project_root = Path(SPECPATH)
 platform_key = "win32" if sys.platform == "win32" else "linux"
-vendor_dir = Path("vendor") / platform_key
+vendor_dir = project_root / "vendor" / platform_key
 binaries = [(str(p), ".") for p in vendor_dir.iterdir()] if vendor_dir.is_dir() else []
 
 a = Analysis(
-    ["vidfit/__main__.py"],
+    [str(project_root / "vidfit" / "__main__.py")],
     pathex=[],
     binaries=binaries,
     datas=[],
