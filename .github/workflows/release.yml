@@ -1,0 +1,76 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install system ffmpeg (for tests)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install uv
+        run: curl -LsSf https://astral.sh/uv/install.sh | sh
+      - name: Install project
+        run: $HOME/.local/bin/uv pip install --system -e ".[dev]"
+      - name: Run tests
+        run: QT_QPA_PLATFORM=offscreen pytest -v
+
+  build:
+    needs: test
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+            artifact: vidfit
+          - os: windows-latest
+            platform: win32
+            artifact: vidfit.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install project
+        run: pip install -e ".[dev]"
+      - name: Fetch ffmpeg/ffprobe
+        run: python tools/fetch_ffmpeg.py
+      - name: Build with PyInstaller
+        run: pyinstaller vidfit.spec --noconfirm
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}-build
+          path: dist/${{ matrix.artifact }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Rename artifacts for release
+        run: |
+          mkdir -p release
+          cp artifacts/linux-build/vidfit release/vidfit-linux
+          cp artifacts/win32-build/vidfit.exe release/vidfit-windows.exe
+          chmod +x release/vidfit-linux
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release/vidfit-linux
+            release/vidfit-windows.exe
+          generate_release_notes: true
