@@ -30,14 +30,17 @@ class JobResult:
 
 
 def output_path_for(src: Path, limit_bytes: int) -> Path:
+    # Output is always MP4 regardless of the source's container/extension:
+    # encode() always muxes MP4 (see encode.py), and many real sources here
+    # are .webm (VP9) where reusing the source extension would be wrong.
     suffix = f" ({limit_bytes // 1_000_000}MB)"
-    candidate = src.with_name(f"{src.stem}{suffix}{src.suffix}")
+    candidate = src.with_name(f"{src.stem}{suffix}.mp4")
     if not candidate.exists():
         return candidate
 
     n = 2
     while True:
-        candidate = src.with_name(f"{src.stem}{suffix} {n}{src.suffix}")
+        candidate = src.with_name(f"{src.stem}{suffix} {n}.mp4")
         if not candidate.exists():
             return candidate
         n += 1

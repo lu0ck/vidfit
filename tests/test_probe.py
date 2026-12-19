@@ -24,3 +24,16 @@ def test_probe_rejects_non_video(not_a_video):
 def test_probe_rejects_zero_duration(tmp_path, make_video):
     with pytest.raises(NotAVideo):
         probe(make_video(tmp_path, duration=0))
+
+
+def test_probe_rejects_a_jpeg_image(jpeg_image):
+    # ffprobe happily reports a JPEG as one "video" stream with a tiny
+    # duration; without a container/attached-picture check, probe() would
+    # accept it and run_job would report a bogus "already small" success.
+    with pytest.raises(NotAVideo):
+        probe(jpeg_image)
+
+
+def test_probe_rejects_a_png_image(png_image):
+    with pytest.raises(NotAVideo):
+        probe(png_image)

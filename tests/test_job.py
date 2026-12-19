@@ -15,6 +15,11 @@ def test_output_path_does_not_overwrite(tmp_path):
     assert output_path_for(src, 20_000_000).name == "clipe (20MB) 2.mp4"
 
 
+def test_output_path_is_always_mp4_even_for_non_mp4_sources(tmp_path):
+    src = tmp_path / "clipe.webm"
+    assert output_path_for(src, 20_000_000).name == "clipe (20MB).mp4"
+
+
 def test_run_job_compresses_under_the_limit(big_video, tmp_path):
     result = run_job(big_video, 300_000)
     assert result.status is JobStatus.DONE
@@ -32,6 +37,12 @@ def test_run_job_skips_file_already_under_limit(sample_video):
     result = run_job(sample_video, 100_000_000)
     assert result.status is JobStatus.SKIPPED_ALREADY_SMALL
     assert result.output is None
+
+
+def test_run_job_outputs_mp4_for_a_webm_source(webm_video):
+    result = run_job(webm_video, 300_000)
+    assert result.status is JobStatus.DONE
+    assert result.output.suffix == ".mp4"
 
 
 def test_run_job_handles_source_with_bracketed_unicode_name(tmp_path, big_video):

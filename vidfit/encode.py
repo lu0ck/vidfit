@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 from typing import Callable
 
@@ -51,17 +52,39 @@ def _base_args(src: Path, plan: EncodePlan, passlogfile: Path, pass_num: int) ->
     return args
 
 
+def _drain_stderr(stream, sink: list[str]) -> None:
+    """Reads stderr to completion in its own thread.
+
+    ffmpeg's -progress output goes to stdout; its errors go to stderr. If
+    we only read stderr after stdout hits EOF, a pass that writes more
+    than the OS pipe buffer (~64KB) to stderr blocks writing it while we
+    block reading stdout — a deadlock. Draining it concurrently avoids
+    that regardless of which stream fills up first.
+    """
+    sink.append(stream.read())
+
+
 def _run_pass(args: list[str], duration: float, progress_range: tuple[float, float],
               on_progress: Callable[[float], None] | None) -> None:
     args = args + ["-progress", "pipe:1", "-nostats"]
     process = subprocess.Popen(
         args,
+        stdin=subprocess.DEVNULL,  # never read the inherited terminal/stdin
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         creationflags=STARTUP_FLAGS,
     )
     low, high = progress_range
+
+    stderr_sink: list[str] = []
+    stderr_thread = threading.Thread(
+        target=_drain_stderr, args=(process.stderr, stderr_sink), daemon=True
+    )
+    stderr_thread.start()
+
     assert process.stdout is not None
     for line in process.stdout:
         if on_progress is None:
@@ -76,8 +99,9 @@ def _run_pass(args: list[str], duration: float, progress_range: tuple[float, flo
             fraction = min(max(fraction, 0.0), 1.0)
             on_progress(low + fraction * (high - low))
 
-    stderr = process.stderr.read() if process.stderr else ""
     returncode = process.wait()
+    stderr_thread.join()
+    stderr = stderr_sink[0] if stderr_sink else ""
     if returncode != 0:
         raise EncodeFailed(returncode, stderr[-_STDERR_TAIL_CHARS:])
 
@@ -100,13 +124,17 @@ def encode(
     with tempfile.TemporaryDirectory() as tmp:
         passlogfile = Path(tmp) / "pass"
 
-        pass1 = _base_args(src, plan, passlogfile, 1) + ["-an", "-f", "mp4", os.devnull]
+        pass1 = _base_args(src, plan, passlogfile, 1) + ["-an", "-f", "null", os.devnull]
         _run_pass(pass1, duration, (0.0, 0.5), on_progress)
 
         pass2 = _base_args(src, plan, passlogfile, 2)
         if plan.audio_kbps > 0:
             pass2 += ["-c:a", "aac", "-b:a", f"{plan.audio_kbps}k"]
-        pass2 += ["-movflags", "+faststart", str(dst)]
+        # -f mp4 regardless of dst's extension: run_job always names the
+        # destination .mp4, but a caller-supplied dst with another suffix
+        # (or no suffix) must still come out as MP4, not whatever ffmpeg
+        # would guess from the filename.
+        pass2 += ["-f", "mp4", "-movflags", "+faststart", str(dst)]
         _run_pass(pass2, duration, (0.5, 1.0), on_progress)
 
     if on_progress is not None:

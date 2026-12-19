@@ -48,6 +48,8 @@ def probe(path: Path) -> MediaInfo:
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         creationflags=STARTUP_FLAGS,
     )
     if result.returncode != 0:
@@ -58,14 +60,28 @@ def probe(path: Path) -> MediaInfo:
     except json.JSONDecodeError as exc:
         raise NotAVideo(path, f"saída inválida do ffprobe: {exc}") from exc
 
+    fmt = data.get("format", {})
+    format_name = fmt.get("format_name", "")
+    # Still-image containers/demuxers: ffprobe happily reports a JPEG or a
+    # PNG as a single "video" stream with a tiny nonzero duration, which
+    # would otherwise sail through as a (very small, already "fine") video.
+    if format_name == "image2" or format_name.endswith("_pipe"):
+        raise NotAVideo(path, "é uma imagem, não um vídeo")
+
     streams = data.get("streams", [])
-    video_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
+
+    def _is_real_video_stream(s: dict) -> bool:
+        if s.get("codec_type") != "video":
+            return False
+        # An embedded cover-art frame (e.g. an MP3's album art) is a
+        # "video" stream too, but it isn't the content to compress.
+        return not s.get("disposition", {}).get("attached_pic")
+
+    video_stream = next((s for s in streams if _is_real_video_stream(s)), None)
     if video_stream is None:
         raise NotAVideo(path, "nenhuma faixa de vídeo encontrada")
 
     has_audio = any(s.get("codec_type") == "audio" for s in streams)
-
-    fmt = data.get("format", {})
     try:
         duration = float(fmt.get("duration", 0))
     except (TypeError, ValueError):
@@ -78,10 +94,16 @@ def probe(path: Path) -> MediaInfo:
     except (ValueError, ZeroDivisionError) as exc:
         raise NotAVideo(path, f"taxa de quadros inválida: {exc}") from exc
 
+    try:
+        width = int(video_stream["width"])
+        height = int(video_stream["height"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise NotAVideo(path, f"dimensões do vídeo ausentes ou inválidas: {exc}") from exc
+
     return MediaInfo(
         duration=duration,
-        width=int(video_stream["width"]),
-        height=int(video_stream["height"]),
+        width=width,
+        height=height,
         fps=fps,
         has_audio=has_audio,
         size_bytes=path.stat().st_size,

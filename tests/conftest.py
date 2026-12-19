@@ -66,10 +66,88 @@ def silent_video(tmp_path_factory):
 
 
 @pytest.fixture(scope="session")
+def jpeg_image(tmp_path_factory):
+    path = tmp_path_factory.mktemp("media") / "photo.jpg"
+    args = [
+        str(ffmpeg()),
+        "-v",
+        "quiet",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=64x64",
+        "-frames:v",
+        "1",
+        str(path),
+    ]
+    subprocess.run(args, check=True)
+    return path
+
+
+@pytest.fixture(scope="session")
+def png_image(tmp_path_factory):
+    path = tmp_path_factory.mktemp("media") / "photo.png"
+    args = [
+        str(ffmpeg()),
+        "-v",
+        "quiet",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=64x64",
+        "-frames:v",
+        "1",
+        str(path),
+    ]
+    subprocess.run(args, check=True)
+    return path
+
+
+@pytest.fixture(scope="session")
 def not_a_video(tmp_path_factory):
     path = tmp_path_factory.mktemp("media") / "not_a_video.txt"
     path.write_text("isto não é um vídeo\n")
     return path
+
+
+@pytest.fixture(scope="session")
+def _webm_video_source(tmp_path_factory):
+    """A VP9/WebM source — like the real-world Instagram downloads this
+    app targets — to prove output is always .mp4 regardless of input
+    extension/container."""
+    path = tmp_path_factory.mktemp("media") / "big.webm"
+    args = [
+        str(ffmpeg()),
+        "-v",
+        "quiet",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=duration=5:size=640x480:rate=30",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=5",
+        "-c:v",
+        "libvpx-vp9",
+        "-b:v",
+        "2M",
+        "-c:a",
+        "libopus",
+        str(path),
+    ]
+    subprocess.run(args, check=True)
+    return path
+
+
+@pytest.fixture
+def webm_video(_webm_video_source, tmp_path):
+    dst = tmp_path / "big.webm"
+    dst.write_bytes(_webm_video_source.read_bytes())
+    return dst
 
 
 @pytest.fixture(scope="session")
