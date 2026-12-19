@@ -5,7 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterable
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -23,6 +24,94 @@ from vidfit.job import JobStatus
 
 DEFAULT_LIMIT_MB = 20
 
+ACCENT = "#d6283d"
+ACCENT_HOVER = "#e8465a"
+BACKGROUND = "#1b1d23"
+SURFACE = "#24262e"
+BORDER = "#363946"
+TEXT = "#e8e9ed"
+TEXT_MUTED = "#8c8fa0"
+
+STYLESHEET = f"""
+QWidget {{
+    background: {BACKGROUND};
+    color: {TEXT};
+    font-size: 13px;
+}}
+QLabel#dropHint {{
+    color: {TEXT_MUTED};
+    font-size: 13px;
+}}
+QLabel#heading {{
+    color: {TEXT};
+    font-size: 18px;
+    font-weight: 600;
+}}
+QListWidget {{
+    background: {SURFACE};
+    border: 2px dashed {BORDER};
+    border-radius: 10px;
+    padding: 10px;
+    outline: none;
+}}
+QListWidget::item {{
+    padding: 8px 10px;
+    border-radius: 6px;
+    margin: 2px 0px;
+}}
+QListWidget::item:selected {{
+    background: {BORDER};
+    color: {TEXT};
+}}
+QSpinBox {{
+    background: {SURFACE};
+    border: 1px solid {BORDER};
+    border-radius: 6px;
+    padding: 5px 8px;
+    min-width: 70px;
+}}
+QPushButton {{
+    background: {ACCENT};
+    color: white;
+    border: none;
+    border-radius: 8px;
+    padding: 9px 22px;
+    font-weight: 600;
+}}
+QPushButton:hover {{
+    background: {ACCENT_HOVER};
+}}
+QPushButton:disabled {{
+    background: {BORDER};
+    color: {TEXT_MUTED};
+}}
+"""
+
+
+def _build_icon() -> QIcon:
+    """Draws VidFit's icon in code: two red-on-transparent downward
+    chevrons on a rounded square, no bundled image asset needed."""
+    size = 128
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+    bg = QPainterPath()
+    bg.addRoundedRect(4, 4, size - 8, size - 8, 24, 24)
+    painter.fillPath(bg, QColor(ACCENT))
+
+    cx = size / 2
+    for offset in (-30, 10):
+        chevron = QPainterPath()
+        chevron.moveTo(cx - 25, 30 + offset)
+        chevron.lineTo(cx + 25, 30 + offset)
+        chevron.lineTo(cx, 65 + offset)
+        chevron.closeSubpath()
+        painter.fillPath(chevron, QColor("white"))
+    painter.end()
+    return QIcon(pixmap)
+
 
 class MainWindow(QMainWindow):
     finished = Signal()
@@ -35,28 +124,45 @@ class MainWindow(QMainWindow):
         self._done_indices: set[int] = set()
         self._pending_map: list[int] = []
         self.setWindowTitle("VidFit")
+        self.setWindowIcon(_build_icon())
         self.setAcceptDrops(True)
+        self.resize(640, 480)
+        self.setMinimumSize(480, 360)
+        self.setStyleSheet(STYLESHEET)
         self.queue: list[Path] = []
 
+        heading = QLabel("VidFit")
+        heading.setObjectName("heading")
+
         self.file_list = QListWidget()
+        self.file_list.setSpacing(2)
+
+        self.status_label = QLabel("Arraste os vídeos para a lista abaixo.")
+        self.status_label.setObjectName("dropHint")
+        self.status_label.setWordWrap(True)
+
         self.limit_spin = QSpinBox()
         self.limit_spin.setRange(1, 500)
         self.limit_spin.setSuffix(" MB")
         self.limit_spin.setValue(DEFAULT_LIMIT_MB)
+
         self.compress_button = QPushButton("Comprimir")
-        self.status_label = QLabel(
-            "Arraste os vídeos para a lista abaixo."
-        )
+        self.compress_button.setCursor(Qt.CursorShape.PointingHandCursor)
 
         limit_row = QHBoxLayout()
-        limit_row.addWidget(QLabel("Limite:"))
+        limit_row.setSpacing(10)
+        limit_label = QLabel("Limite de tamanho:")
+        limit_row.addWidget(limit_label)
         limit_row.addWidget(self.limit_spin)
         limit_row.addStretch()
         limit_row.addWidget(self.compress_button)
 
         layout = QVBoxLayout()
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(14)
+        layout.addWidget(heading)
         layout.addWidget(self.status_label)
-        layout.addWidget(self.file_list)
+        layout.addWidget(self.file_list, stretch=1)
         layout.addLayout(limit_row)
 
         central = QWidget()
