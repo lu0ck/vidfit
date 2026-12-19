@@ -34,6 +34,37 @@ def _parse_fps(rate: str) -> float:
     return float(Fraction(rate))
 
 
+def _rotated_dimensions(video_stream: dict, width: int, height: int) -> tuple[int, int]:
+    """Swaps width/height for a ±90°-rotated stream.
+
+    ffprobe reports a video's *coded* width/height — the pixels as
+    stored. A phone clip filmed in portrait is commonly stored as
+    landscape with a 90° "please rotate me" tag, and ffmpeg's default
+    -autorotate behavior displays (and, when filtering, decodes) it
+    already rotated. plan.py must size against what's actually shown,
+    or the output gets scaled to the wrong aspect ratio and looks
+    squashed.
+    """
+    rotation: float | None = None
+
+    tag_rotate = video_stream.get("tags", {}).get("rotate")
+    if tag_rotate is not None:
+        try:
+            rotation = float(tag_rotate)
+        except (TypeError, ValueError):
+            rotation = None
+
+    if rotation is None:
+        for side_data in video_stream.get("side_data_list") or []:
+            if side_data.get("side_data_type") == "Display Matrix" and "rotation" in side_data:
+                rotation = side_data["rotation"]
+                break
+
+    if rotation is not None and round(abs(rotation)) % 180 == 90:
+        return height, width
+    return width, height
+
+
 def probe(path: Path) -> MediaInfo:
     result = subprocess.run(
         [
@@ -99,6 +130,8 @@ def probe(path: Path) -> MediaInfo:
         height = int(video_stream["height"])
     except (KeyError, TypeError, ValueError) as exc:
         raise NotAVideo(path, f"dimensões do vídeo ausentes ou inválidas: {exc}") from exc
+
+    width, height = _rotated_dimensions(video_stream, width, height)
 
     return MediaInfo(
         duration=duration,
