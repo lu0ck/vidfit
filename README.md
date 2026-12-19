@@ -56,6 +56,9 @@ git push origin v0.1.0
 
 `tools/fetch_ffmpeg.py` baixa builds estáticas de
 [BtbN/FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds)
-licenciadas sob a GPL. O VidFit os invoca como processos externos (não os
-vincula), mas, como são distribuídos junto do executável, o pacote final
-segue os termos da GPL.
+licenciadas sob a GPL, fixadas numa tag datada e imutável (não a tag
+"latest", que é sobrescrita) com o SHA-256 de cada arquivo conferido após o
+download. A build exata usada hoje:
+[autobuild-2026-12-19-13-21](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-19-13-21).
+O VidFit os invoca como processos externos (não os vincula), mas, como são
+distribuídos junto do executável, o pacote final segue os termos da GPL.

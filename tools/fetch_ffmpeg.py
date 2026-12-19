@@ -2,15 +2,20 @@
 """Downloads static ffmpeg/ffprobe binaries into vendor/<platform>/.
 
 Used both for local packaging and in CI (one run per OS). Source: the
-BtbN/FFmpeg-Builds GPL static builds on GitHub Releases — pinned to the
-n9.1 release line (not the rolling "master-latest" tag) so repeated runs
-fetch the same build.
+BtbN/FFmpeg-Builds GPL static builds on GitHub Releases — pinned to a
+dated, immutable "autobuild-YYYY-MM-DD-HH-MM" tag (not the rolling
+"latest" tag, whose assets are replaced in place), with each asset's
+SHA-256 checked after download. Bumping the pinned build means updating
+RELEASE_TAG and ASSETS together, from a fresh release's own asset
+digests (available from the GitHub API without downloading the asset
+itself, e.g. `gh api repos/FFmpeg-Builds/FFmpeg-Builds/releases/tags/<tag>`).
 
 ffmpeg/ffprobe are distributed here under the GPL; see README.md.
 """
 
 from __future__ import annotations
 
+import hashlib
 import io
 import lzma
 import shutil
@@ -21,14 +26,26 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-RELEASE_BASE = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/"
+RELEASE_TAG = "autobuild-2026-12-19-13-21"
+RELEASE_BASE = f"https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/{RELEASE_TAG}/"
 
+# platform key -> (asset filename, sha256 of that exact file)
 ASSETS = {
-    "linux": "ffmpeg-n9.1-latest-linux64-gpl-9.1.tar.xz",
-    "win32": "ffmpeg-n9.1-latest-win64-gpl-9.1.zip",
+    "linux": (
+        "ffmpeg-n9.1-55-g7b14643730-linux64-gpl-9.1.tar.xz",
+        "16b95ee193c1a43a0750e39d2794db2552574462d3cf4e20c70ca54225d411f0",
+    ),
+    "win32": (
+        "ffmpeg-n9.1-55-g7b14643730-win64-gpl-9.1.zip",
+        "69cc8e5bddcb11e142445927ba02067bf01768126ee9234854793588fda70b73",
+    ),
 }
 
 VENDOR_DIR = Path(__file__).resolve().parent.parent / "vendor"
+
+
+class ChecksumMismatch(Exception):
+    """Raised when a downloaded asset's SHA-256 doesn't match the pin."""
 
 
 def _platform_key() -> str:
@@ -37,6 +54,15 @@ def _platform_key() -> str:
     if sys.platform == "win32":
         return "win32"
     raise SystemExit(f"Plataforma sem build de ffmpeg configurada: {sys.platform}")
+
+
+def _verify_sha256(data: bytes, expected_hex: str) -> None:
+    actual = hashlib.sha256(data).hexdigest()
+    if actual.lower() != expected_hex.lower():
+        raise ChecksumMismatch(
+            f"SHA-256 não bate: esperado {expected_hex}, obtido {actual}. "
+            "O asset pode ter sido alterado, corrompido, ou o pin está desatualizado."
+        )
 
 
 def _download(url: str) -> bytes:
@@ -78,7 +104,10 @@ def main() -> int:
         print(f"já presente em {out_dir}, nada a baixar")
         return 0
 
-    data = _download(RELEASE_BASE + ASSETS[platform_key])
+    asset_name, expected_sha256 = ASSETS[platform_key]
+    data = _download(RELEASE_BASE + asset_name)
+    _verify_sha256(data, expected_sha256)
+
     if platform_key == "linux":
         _extract_linux(data, out_dir)
     else:
@@ -89,7 +118,7 @@ def main() -> int:
     if missing:
         raise SystemExit(f"não encontrei no pacote baixado: {sorted(missing)}")
 
-    print(f"ffmpeg/ffprobe prontos em {out_dir}")
+    print(f"ffmpeg/ffprobe prontos e verificados em {out_dir}")
     return 0
 
 
