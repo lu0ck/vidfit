@@ -1,10 +1,17 @@
+import sys
+
 import pytest
 
 from vidfit.ffmpeg_path import FfmpegMissing, find_tool
 
 
 def test_find_tool_prefers_bundled_dir(tmp_path):
-    bundled = tmp_path / "ffmpeg"
+    # Mirrors find_tool's own platform-dependent exe name — on Windows it
+    # looks for "ffmpeg.exe", so a file literally named "ffmpeg" there
+    # would (correctly) be skipped in favor of PATH, which isn't what
+    # this test means to exercise.
+    exe_name = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
+    bundled = tmp_path / exe_name
     bundled.touch(mode=0o755)
     assert find_tool("ffmpeg", search_path=[tmp_path]) == bundled
 
