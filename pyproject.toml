@@ -1,0 +1,22 @@
+[project]
+name = "vidfit"
+version = "0.1.0"
+description = "Comprime vídeos para caber em um tamanho-alvo, arrastando e soltando."
+requires-python = ">=3.12"
+dependencies = [
+    "PySide6>=6.7",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "pytest-qt>=4.4",
+    "pyinstaller>=6.10",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["vidfit*"]
