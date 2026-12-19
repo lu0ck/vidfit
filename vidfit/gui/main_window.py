@@ -32,6 +32,10 @@ BORDER = "#363946"
 TEXT = "#e8e9ed"
 TEXT_MUTED = "#8c8fa0"
 
+DONE_COLOR = QColor("#4cd97b")
+SKIP_COLOR = QColor(TEXT_MUTED)
+FAIL_COLOR = QColor("#ff6b6b")
+
 STYLESHEET = f"""
 QWidget {{
     background: {BACKGROUND};
@@ -123,6 +127,7 @@ class MainWindow(QMainWindow):
         self._busy = False
         self._done_indices: set[int] = set()
         self._pending_map: list[int] = []
+        self._run_counts: dict[JobStatus, int] = {}
         self.setWindowTitle("VidFit")
         self.setWindowIcon(_build_icon())
         self.setAcceptDrops(True)
@@ -212,6 +217,7 @@ class MainWindow(QMainWindow):
             return
 
         self._busy = True
+        self._run_counts = {}
         self.compress_button.setEnabled(False)
         self.limit_spin.setEnabled(False)
 
@@ -234,15 +240,19 @@ class MainWindow(QMainWindow):
     def _on_job_done(self, local_index: int, result) -> None:
         index = self._pending_map[local_index]
         self._done_indices.add(index)
+        self._run_counts[result.status] = self._run_counts.get(result.status, 0) + 1
         item = self.file_list.item(index)
         name = self.queue[index].name
         if result.status is JobStatus.DONE:
-            item.setText(f"{name} — OK, {result.size_bytes / 1_000_000:.2f} MB")
+            item.setText(f"✓ {name} — OK, {result.size_bytes / 1_000_000:.2f} MB")
+            item.setForeground(DONE_COLOR)
         elif result.status is JobStatus.SKIPPED_ALREADY_SMALL:
             size_mb = self.queue[index].stat().st_size / 1_000_000
-            item.setText(f"{name} — já estava abaixo do limite ({size_mb:.2f} MB)")
+            item.setText(f"– {name} — já estava abaixo do limite ({size_mb:.2f} MB)")
+            item.setForeground(SKIP_COLOR)
         else:
-            item.setText(f"{name} — falhou: {result.message}")
+            item.setText(f"✗ {name} — falhou: {result.message}")
+            item.setForeground(FAIL_COLOR)
 
     def _on_all_done(self) -> None:
         # The worker's run() has already returned (that's what all_done
@@ -262,7 +272,23 @@ class MainWindow(QMainWindow):
         self._busy = False
         self.compress_button.setEnabled(True)
         self.limit_spin.setEnabled(True)
+        self.status_label.setText(self._summarize_run())
         self.finished.emit()
+
+    def _summarize_run(self) -> str:
+        done = self._run_counts.get(JobStatus.DONE, 0)
+        skipped = self._run_counts.get(JobStatus.SKIPPED_ALREADY_SMALL, 0)
+        failed = self._run_counts.get(JobStatus.FAILED, 0)
+        if not (done or skipped or failed):
+            return "Arraste os vídeos para a lista abaixo."
+        parts = []
+        if done:
+            parts.append(f"{done} comprimido(s)")
+        if skipped:
+            parts.append(f"{skipped} já estava(m) abaixo do limite")
+        if failed:
+            parts.append(f"{failed} falhou/falharam")
+        return "Pronto — " + ", ".join(parts) + "."
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt override)
         if self._busy:

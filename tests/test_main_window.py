@@ -98,3 +98,50 @@ def test_window_reports_missing_ffmpeg_instead_of_crashing(qtbot, monkeypatch):
     qtbot.addWidget(w)
     assert w.compress_button.isEnabled() is False
     assert "ffmpeg" in w.status_label.text()
+
+
+# --- a file that was already under the limit gets skipped (no output is
+# made — compressing it further would be pointless), which is correct, but
+# the status line it got looked identical in weight to a real error. These
+# pin a distinct color per outcome, and a one-line summary once the whole
+# queue finishes, so "nothing happened" (skip) reads differently from "it
+# broke" (failure) at a glance.
+
+
+def test_a_skipped_file_is_colored_differently_from_a_failed_one(
+    qtbot, sample_video, not_a_video
+):
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.add_files([sample_video, not_a_video])
+    with qtbot.waitSignal(w.finished, timeout=30_000):
+        w.compress_button.click()
+
+    skipped_color = w.file_list.item(0).foreground().color()
+    failed_color = w.file_list.item(1).foreground().color()
+    assert skipped_color != failed_color
+
+
+def test_a_done_file_is_colored_differently_from_a_skipped_one(qtbot, big_video):
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.add_files([big_video])
+    w.limit_spin.setValue(1)  # forces a real compression, not a skip
+    with qtbot.waitSignal(w.finished, timeout=30_000):
+        w.compress_button.click()
+
+    done_color = w.file_list.item(0).foreground().color()
+    from vidfit.gui.main_window import SKIP_COLOR
+
+    assert done_color != SKIP_COLOR
+
+
+def test_all_done_shows_a_one_line_summary(qtbot, sample_video, not_a_video):
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.add_files([sample_video, not_a_video])
+    with qtbot.waitSignal(w.finished, timeout=30_000):
+        w.compress_button.click()
+
+    summary = w.status_label.text()
+    assert "1" in summary and "falh" in summary.lower()
