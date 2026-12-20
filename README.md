@@ -31,6 +31,40 @@ do limite configurado, comprime automaticamente com o mesmo pipeline acima
 Baixar e comprimir um lote arrastado nunca rodam ao mesmo tempo — é sempre
 uma operação por vez.
 
+## Baixar e usar no Windows (sem instalar nada)
+
+Isso aqui é pra quem só quer usar o programa, sem mexer em código.
+
+1. Abra a página de releases: https://github.com/lu0ck/vidfit/releases
+2. Na release mais recente (a primeira da lista), em "Assets", clique em
+   **vidfit-windows.exe** para baixar.
+3. O Windows provavelmente vai mostrar um aviso azul dizendo que não
+   reconhece o programa ("O Windows protegeu o computador" / "Windows
+   protected your PC"). Isso é normal para programas sem certificado pago
+   — clique em **"Mais informações"** e depois em **"Executar assim
+   mesmo"**.
+4. Pronto, é só isso — não tem instalador. Dá pra mover o `vidfit-windows.exe`
+   para qualquer pasta (por exemplo, criar uma pasta "VidFit" na Área de
+   Trabalho) e usar a partir dali. Dois cliques nele abre o programa.
+5. Na primeira vez que abrir, pode demorar uns segundos a mais que o
+   normal (o antivírus do Windows examina o arquivo) — é só esperar.
+
+**Como usar:**
+
+- **Para comprimir um vídeo que você já tem:** arraste o arquivo de vídeo
+  para dentro da janela do programa, escolha o tamanho em "Limite de
+  tamanho" (em MB) e clique em **Comprimir**. O vídeo comprimido é salvo
+  do lado do original, sem apagar nem alterar o original.
+- **Para baixar um vídeo de um link** (YouTube, Instagram, Reddit,
+  Facebook, etc.): copie o link do vídeo, cole no campo "Cole o link
+  aqui" e clique em **Baixar**. Se o vídeo baixado passar do limite
+  configurado, o programa já comprime automaticamente em seguida, sem
+  precisar fazer mais nada.
+- O botão **⚙** abre as configurações: lá dá pra escolher em qual pasta
+  salvar os downloads (o padrão é a pasta "Downloads" do Windows) e
+  ligar/desligar o uso dos cookies do Firefox (necessário só para baixar
+  vídeo que exige login).
+
 ## Rodar a partir do código
 
 Requer Python 3.12+ e [uv](https://docs.astral.sh/uv/).
@@ -59,17 +93,6 @@ uv run pyinstaller vidfit.spec
 
 Gera `dist/vidfit` no Linux e `dist/vidfit.exe` no Windows — cada um
 construído no seu próprio sistema (o PyInstaller não faz build cruzado).
-
-### Lançar um release com builds dos dois sistemas
-
-O workflow `.github/workflows/release.yml` builda em `ubuntu-latest` e
-`windows-latest` de verdade e publica os dois executáveis numa Release do
-GitHub. Para disparar:
-
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
 
 ## Licença do ffmpeg
 
