@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from vidfit.gui.main_window import STYLESHEET
+from vidfit.gui.style import STYLESHEET
 from vidfit.settings import AppSettings
 
 

@@ -1,7 +1,9 @@
 import pytest
 
+from vidfit.download_job import DownloadJobResult
 from vidfit.ffmpeg_path import FfmpegMissing
 from vidfit.gui.main_window import MainWindow
+from vidfit.job import JobStatus
 
 
 def test_compress_button_updates_rows(qtbot, big_video):
@@ -145,3 +147,65 @@ def test_all_done_shows_a_one_line_summary(qtbot, sample_video, not_a_video):
 
     summary = w.status_label.text()
     assert "1" in summary and "falh" in summary.lower()
+
+
+# --- link download: a new field + button that downloads (yt-dlp) and, if
+# needed, chains into the same compression pipeline — sharing the busy
+# state with the drag-and-drop flow so the two never run at once.
+
+
+def test_download_button_disabled_while_compress_is_running(qtbot, big_video):
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.add_files([big_video])
+    w.compress_button.click()
+    assert w.download_button.isEnabled() is False
+    w.close()  # cancels the compress run so no thread outlives the test
+
+
+def test_compress_button_disabled_while_download_is_running(qtbot, monkeypatch, tmp_path):
+    def fake_run(self):
+        import time
+
+        while not self._cancel_requested:
+            time.sleep(0.01)
+        self.all_done.emit()
+
+    monkeypatch.setattr("vidfit.gui.download_worker.DownloadWorker.run", fake_run)
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.link_input.setText("https://example.com/x")
+    w.download_button.click()
+    assert w.compress_button.isEnabled() is False
+    w.close()  # cancels the download so the test doesn't hang
+
+
+def test_a_successful_download_appears_in_the_file_list(qtbot, monkeypatch, sample_video, tmp_path):
+    monkeypatch.setattr(
+        "vidfit.gui.download_worker.run_download_job",
+        lambda *a, **k: DownloadJobResult(
+            JobStatus.SKIPPED_ALREADY_SMALL, "u", sample_video, sample_video.stat().st_size, "baixado"
+        ),
+    )
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.link_input.setText("https://example.com/x")
+    with qtbot.waitSignal(w.finished, timeout=5_000):
+        w.download_button.click()
+    assert sample_video.name in w.file_list.item(w.file_list.count() - 1).text()
+
+
+def test_empty_link_does_not_start_a_download(qtbot):
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.download_button.click()
+    assert w._busy is False
+
+
+def test_settings_button_opens_the_settings_dialog(qtbot, monkeypatch):
+    opened = []
+    monkeypatch.setattr("vidfit.gui.main_window.SettingsDialog.exec", lambda self: opened.append(True))
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.settings_button.click()
+    assert opened == [True]

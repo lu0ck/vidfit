@@ -5,11 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterable
 
-from PySide6.QtCore import QThread, Qt, Signal
+from PySide6.QtCore import QSettings, QThread, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QMainWindow,
     QPushButton,
@@ -18,78 +19,22 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from vidfit.download_job import DownloadJobResult
 from vidfit.ffmpeg_path import FfmpegMissing, find_tool
+from vidfit.gui.download_worker import DownloadWorker
+from vidfit.gui.settings_dialog import SettingsDialog
+from vidfit.gui.style import (
+    ACCENT,
+    DONE_COLOR,
+    FAIL_COLOR,
+    SKIP_COLOR,
+    STYLESHEET,
+)
 from vidfit.gui.worker import CompressWorker
 from vidfit.job import JobStatus
+from vidfit.settings import AppSettings
 
 DEFAULT_LIMIT_MB = 20
-
-ACCENT = "#d6283d"
-ACCENT_HOVER = "#e8465a"
-BACKGROUND = "#1b1d23"
-SURFACE = "#24262e"
-BORDER = "#363946"
-TEXT = "#e8e9ed"
-TEXT_MUTED = "#8c8fa0"
-
-DONE_COLOR = QColor("#4cd97b")
-SKIP_COLOR = QColor(TEXT_MUTED)
-FAIL_COLOR = QColor("#ff6b6b")
-
-STYLESHEET = f"""
-QWidget {{
-    background: {BACKGROUND};
-    color: {TEXT};
-    font-size: 13px;
-}}
-QLabel#dropHint {{
-    color: {TEXT_MUTED};
-    font-size: 13px;
-}}
-QLabel#heading {{
-    color: {TEXT};
-    font-size: 18px;
-    font-weight: 600;
-}}
-QListWidget {{
-    background: {SURFACE};
-    border: 2px dashed {BORDER};
-    border-radius: 10px;
-    padding: 10px;
-    outline: none;
-}}
-QListWidget::item {{
-    padding: 8px 10px;
-    border-radius: 6px;
-    margin: 2px 0px;
-}}
-QListWidget::item:selected {{
-    background: {BORDER};
-    color: {TEXT};
-}}
-QSpinBox {{
-    background: {SURFACE};
-    border: 1px solid {BORDER};
-    border-radius: 6px;
-    padding: 5px 8px;
-    min-width: 70px;
-}}
-QPushButton {{
-    background: {ACCENT};
-    color: white;
-    border: none;
-    border-radius: 8px;
-    padding: 9px 22px;
-    font-weight: 600;
-}}
-QPushButton:hover {{
-    background: {ACCENT_HOVER};
-}}
-QPushButton:disabled {{
-    background: {BORDER};
-    color: {TEXT_MUTED};
-}}
-"""
 
 
 def _build_icon() -> QIcon:
@@ -120,10 +65,15 @@ def _build_icon() -> QIcon:
 class MainWindow(QMainWindow):
     finished = Signal()
 
-    def __init__(self) -> None:
+    def __init__(self, settings: AppSettings | None = None) -> None:
         super().__init__()
+        self.settings = settings if settings is not None else AppSettings(QSettings("VidFit", "VidFit"))
         self._thread: QThread | None = None
         self._worker: CompressWorker | None = None
+        self._download_thread: QThread | None = None
+        self._download_worker: DownloadWorker | None = None
+        self._download_row_index: int | None = None
+        self._download_url: str = ""
         self._busy = False
         self._done_indices: set[int] = set()
         self._pending_map: list[int] = []
@@ -139,12 +89,32 @@ class MainWindow(QMainWindow):
         heading = QLabel("VidFit")
         heading.setObjectName("heading")
 
+        self.settings_button = QPushButton("⚙")
+        self.settings_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.settings_button.setFixedWidth(36)
+
+        heading_row = QHBoxLayout()
+        heading_row.addWidget(heading)
+        heading_row.addStretch()
+        heading_row.addWidget(self.settings_button)
+
         self.file_list = QListWidget()
         self.file_list.setSpacing(2)
 
         self.status_label = QLabel("Arraste os vídeos para a lista abaixo.")
         self.status_label.setObjectName("dropHint")
         self.status_label.setWordWrap(True)
+
+        self.link_input = QLineEdit()
+        self.link_input.setPlaceholderText("Cole o link aqui")
+
+        self.download_button = QPushButton("Baixar")
+        self.download_button.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        link_row = QHBoxLayout()
+        link_row.setSpacing(10)
+        link_row.addWidget(self.link_input, stretch=1)
+        link_row.addWidget(self.download_button)
 
         self.limit_spin = QSpinBox()
         self.limit_spin.setRange(1, 500)
@@ -165,9 +135,10 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout()
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(14)
-        layout.addWidget(heading)
+        layout.addLayout(heading_row)
         layout.addWidget(self.status_label)
         layout.addWidget(self.file_list, stretch=1)
+        layout.addLayout(link_row)
         layout.addLayout(limit_row)
 
         central = QWidget()
@@ -175,6 +146,8 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
         self.compress_button.clicked.connect(self._start_compress)
+        self.download_button.clicked.connect(self._start_download)
+        self.settings_button.clicked.connect(self._open_settings)
         self._check_ffmpeg()
 
     def _check_ffmpeg(self) -> None:
@@ -183,7 +156,11 @@ class MainWindow(QMainWindow):
             find_tool("ffprobe")
         except FfmpegMissing as exc:
             self.compress_button.setEnabled(False)
+            self.download_button.setEnabled(False)
             self.status_label.setText(str(exc))
+
+    def _open_settings(self) -> None:
+        SettingsDialog(self.settings, self).exec()
 
     def limit_bytes(self) -> int:
         return self.limit_spin.value() * 1_000_000
@@ -219,6 +196,7 @@ class MainWindow(QMainWindow):
         self._busy = True
         self._run_counts = {}
         self.compress_button.setEnabled(False)
+        self.download_button.setEnabled(False)
         self.limit_spin.setEnabled(False)
 
         pending_files = [self.queue[i] for i in self._pending_map]
@@ -243,16 +221,82 @@ class MainWindow(QMainWindow):
         self._run_counts[result.status] = self._run_counts.get(result.status, 0) + 1
         item = self.file_list.item(index)
         name = self.queue[index].name
-        if result.status is JobStatus.DONE:
-            item.setText(f"✓ {name} — OK, {result.size_bytes / 1_000_000:.2f} MB")
+        size_bytes = result.size_bytes
+        if size_bytes is None:
+            size_bytes = self.queue[index].stat().st_size
+        self._apply_outcome_style(item, name, result.status, size_bytes, result.message)
+
+    def _apply_outcome_style(self, item, name: str, status: JobStatus, size_bytes: int, message: str) -> None:
+        if status is JobStatus.DONE:
+            item.setText(f"✓ {name} — OK, {size_bytes / 1_000_000:.2f} MB")
             item.setForeground(DONE_COLOR)
-        elif result.status is JobStatus.SKIPPED_ALREADY_SMALL:
-            size_mb = self.queue[index].stat().st_size / 1_000_000
-            item.setText(f"– {name} — já estava abaixo do limite ({size_mb:.2f} MB)")
+        elif status is JobStatus.SKIPPED_ALREADY_SMALL:
+            item.setText(f"– {name} — já estava abaixo do limite ({size_bytes / 1_000_000:.2f} MB)")
             item.setForeground(SKIP_COLOR)
         else:
-            item.setText(f"✗ {name} — falhou: {result.message}")
+            item.setText(f"✗ {name} — falhou: {message}")
             item.setForeground(FAIL_COLOR)
+
+    def _start_download(self) -> None:
+        if self._busy:
+            return  # a run is already in progress; ignore a stray click
+
+        url = self.link_input.text().strip()
+        if not url:
+            return  # nothing to download; nothing was ever "running"
+
+        self._busy = True
+        self.compress_button.setEnabled(False)
+        self.download_button.setEnabled(False)
+        self.limit_spin.setEnabled(False)
+
+        self._download_url = url
+        self.queue.append(Path(url))
+        self._download_row_index = len(self.queue) - 1
+        self.file_list.addItem(f"{url} — baixando 0%")
+
+        self._download_thread = QThread()
+        self._download_worker = DownloadWorker(
+            url,
+            self.settings.download_dir,
+            self.limit_bytes(),
+            use_cookies=self.settings.use_firefox_cookies,
+        )
+        self._download_worker.moveToThread(self._download_thread)
+        self._download_thread.started.connect(self._download_worker.run)
+        self._download_worker.progress.connect(self._on_download_progress)
+        self._download_worker.done.connect(self._on_download_done)
+        self._download_worker.all_done.connect(self._on_download_all_done)
+        self._download_thread.start()
+
+    def _on_download_progress(self, fraction: float) -> None:
+        item = self.file_list.item(self._download_row_index)
+        item.setText(f"{self._download_url} — {fraction * 100:.0f}%")
+
+    def _on_download_done(self, result: DownloadJobResult) -> None:
+        index = self._download_row_index
+        self._done_indices.add(index)
+        item = self.file_list.item(index)
+        if result.output is not None:
+            self.queue[index] = result.output
+            name = result.output.name
+        else:
+            name = self._download_url
+        size_bytes = result.size_bytes if result.size_bytes is not None else 0
+        self._apply_outcome_style(item, name, result.status, size_bytes, result.message)
+
+    def _on_download_all_done(self) -> None:
+        if self._download_thread is not None:
+            self._download_thread.quit()
+            self._download_thread.wait()
+            self._download_thread = None
+        self._download_worker = None
+        self._busy = False
+        self.compress_button.setEnabled(True)
+        self.download_button.setEnabled(True)
+        self.limit_spin.setEnabled(True)
+        self.link_input.clear()
+        self.finished.emit()
 
     def _on_all_done(self) -> None:
         # The worker's run() has already returned (that's what all_done
@@ -271,6 +315,7 @@ class MainWindow(QMainWindow):
         self._worker = None
         self._busy = False
         self.compress_button.setEnabled(True)
+        self.download_button.setEnabled(True)
         self.limit_spin.setEnabled(True)
         self.status_label.setText(self._summarize_run())
         self.finished.emit()
@@ -297,4 +342,9 @@ class MainWindow(QMainWindow):
             if self._thread is not None:
                 self._thread.quit()
                 self._thread.wait(15_000)
+            if self._download_worker is not None:
+                self._download_worker.cancel()
+            if self._download_thread is not None:
+                self._download_thread.quit()
+                self._download_thread.wait(15_000)
         event.accept()
