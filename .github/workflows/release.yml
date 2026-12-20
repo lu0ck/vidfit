@@ -77,6 +77,14 @@ jobs:
           vendor\win32\ffprobe.exe -version
       - name: Build with PyInstaller
         run: pyinstaller vidfit.spec --noconfirm
+      - name: Sanity-check yt-dlp was bundled into the packaged exe (Linux)
+        if: runner.os == 'Linux'
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: dist/vidfit --selftest-yt-dlp
+      - name: Sanity-check yt-dlp was bundled into the packaged exe (Windows)
+        if: runner.os == 'Windows'
+        run: dist\vidfit.exe --selftest-yt-dlp
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
