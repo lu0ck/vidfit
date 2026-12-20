@@ -26,3 +26,17 @@ def test_download_worker_cancel_sets_cancel_check_true(monkeypatch, tmp_path):
     worker.cancel()
     worker.run()
     assert captured["cancel_check"]() is True
+
+
+def test_download_worker_reports_failed_instead_of_hanging_on_an_unexpected_error(
+    qtbot, monkeypatch, tmp_path
+):
+    def fake_run_download_job(*args, **kwargs):
+        raise KeyError("path")  # the exact bug this test pins: an uncaught error
+
+    monkeypatch.setattr("vidfit.gui.download_worker.run_download_job", fake_run_download_job)
+    worker = DownloadWorker("https://x", tmp_path, 20_000_000, use_cookies=False)
+    with qtbot.waitSignal(worker.all_done, timeout=5_000):
+        with qtbot.waitSignal(worker.done, timeout=5_000) as blocker:
+            worker.run()
+    assert blocker.args[0].status is JobStatus.FAILED

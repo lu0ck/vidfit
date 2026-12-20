@@ -202,6 +202,29 @@ def test_empty_link_does_not_start_a_download(qtbot):
     assert w._busy is False
 
 
+def test_invalid_link_fails_immediately_without_starting_a_worker(qtbot):
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.link_input.setText("not a url")
+    w.download_button.click()
+    assert w._busy is False
+    last_item = w.file_list.item(w.file_list.count() - 1)
+    assert "inválido" in last_item.text()
+
+
+def test_a_failed_link_stays_in_the_input_so_the_user_can_fix_and_retry(qtbot, monkeypatch):
+    monkeypatch.setattr(
+        "vidfit.gui.download_worker.run_download_job",
+        lambda *a, **k: DownloadJobResult(JobStatus.FAILED, "u", None, None, "deu ruim"),
+    )
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.link_input.setText("https://example.com/x")
+    with qtbot.waitSignal(w.finished, timeout=5_000):
+        w.download_button.click()
+    assert w.link_input.text() == "https://example.com/x"
+
+
 def test_settings_button_opens_the_settings_dialog(qtbot, monkeypatch):
     opened = []
     monkeypatch.setattr("vidfit.gui.main_window.SettingsDialog.exec", lambda self: opened.append(True))

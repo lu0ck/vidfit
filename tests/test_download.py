@@ -1,8 +1,13 @@
+import http.server
+import subprocess
+import threading
+from functools import partial
 from pathlib import Path
 
 import pytest
 
-from vidfit.download import DownloadFailed, download
+from tests.conftest import _make_video
+from vidfit.download import DownloadFailed, download, is_valid_url
 from vidfit.ffmpeg_path import ffmpeg
 
 
@@ -20,13 +25,14 @@ class _FakeYoutubeDL:
         return False
 
     def download(self, urls):
-        dest_dir = Path(self.opts["outtmpl"]).parent
-        output = dest_dir / "video.mp4"
+        temp_dir = Path(self.opts["outtmpl"]).parent
+        output = temp_dir / "video [id123].mp4"
         output.write_bytes(b"data")
         for hook in self.opts.get("progress_hooks", []):
             hook({"status": "downloading", "downloaded_bytes": 50, "total_bytes": 100})
             hook({"status": "downloading", "downloaded_bytes": 100, "total_bytes": 100})
-            hook({"status": "finished", "filename": str(output)})
+        for post_hook in self.opts.get("post_hooks", []):
+            post_hook(str(output))
         return 0
 
 
@@ -38,7 +44,7 @@ def fake_youtube_dl(monkeypatch):
 
 def test_download_returns_the_produced_file_path(tmp_path):
     result = download("https://example.com/x", tmp_path, use_cookies=False)
-    assert result == tmp_path / "video.mp4"
+    assert result == tmp_path / "video [id123].mp4"
 
 
 def test_download_reports_progress(tmp_path):
@@ -67,6 +73,24 @@ def test_download_points_yt_dlp_at_the_bundled_ffmpeg(tmp_path):
     assert _FakeYoutubeDL.captured_opts["ffmpeg_location"] == str(ffmpeg())
 
 
+def test_download_disables_playlist_expansion(tmp_path):
+    download("https://example.com/x", tmp_path, use_cookies=False)
+    assert _FakeYoutubeDL.captured_opts["noplaylist"] is True
+
+
+def test_download_requests_mp4_remux_for_non_merged_downloads(tmp_path):
+    download("https://example.com/x", tmp_path, use_cookies=False)
+    postprocessors = _FakeYoutubeDL.captured_opts["postprocessors"]
+    assert any(
+        pp["key"] == "FFmpegVideoRemuxer" and pp["preferedformat"] == "mp4" for pp in postprocessors
+    )
+
+
+def test_download_outtmpl_includes_the_video_id_to_avoid_title_collisions(tmp_path):
+    download("https://example.com/x", tmp_path, use_cookies=False)
+    assert "%(id)s" in _FakeYoutubeDL.captured_opts["outtmpl"]
+
+
 def test_download_wraps_any_yt_dlp_error_as_download_failed(monkeypatch, tmp_path):
     class _RaisingYoutubeDL(_FakeYoutubeDL):
         def download(self, urls):
@@ -75,23 +99,150 @@ def test_download_wraps_any_yt_dlp_error_as_download_failed(monkeypatch, tmp_pat
     monkeypatch.setattr("vidfit.download.yt_dlp.YoutubeDL", _RaisingYoutubeDL)
     with pytest.raises(DownloadFailed):
         download("https://example.com/x", tmp_path, use_cookies=False)
+    assert list(tmp_path.iterdir()) == []
 
 
-def test_download_cancelled_mid_transfer_raises_and_leaves_no_partial_file(monkeypatch, tmp_path):
-    class _CancelledMidwayYoutubeDL(_FakeYoutubeDL):
+def test_download_failure_does_not_touch_unrelated_files_in_dest_dir(monkeypatch, tmp_path):
+    # Firefox (or any other program) may keep its own in-progress
+    # downloads as "*.part" files in the same default Downloads folder —
+    # a failed VidFit download must never sweep those up.
+    unrelated = tmp_path / "firefox_inprogress.iso.part"
+    unrelated.write_bytes(b"not ours")
+
+    class _RaisingYoutubeDL(_FakeYoutubeDL):
         def download(self, urls):
-            dest_dir = Path(self.opts["outtmpl"]).parent
-            (dest_dir / "video.mp4.part").write_bytes(b"partial")
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr("vidfit.download.yt_dlp.YoutubeDL", _RaisingYoutubeDL)
+    with pytest.raises(DownloadFailed):
+        download("https://example.com/x", tmp_path, use_cookies=False)
+    assert unrelated.exists()
+
+
+def test_download_cancelled_mid_transfer_raises_and_leaves_no_files_behind(monkeypatch, tmp_path):
+    class _TwoStreamYoutubeDL(_FakeYoutubeDL):
+        def download(self, urls):
+            temp_dir = Path(self.opts["outtmpl"]).parent
+            # an intermediate, single-stream file — the kind yt-dlp
+            # writes before merging separate video/audio downloads
+            (temp_dir / "video.f0.mp4").write_bytes(b"video-stream-only")
             for hook in self.opts.get("progress_hooks", []):
-                hook({"status": "downloading", "downloaded_bytes": 50, "total_bytes": 100})
+                hook({"status": "downloading", "downloaded_bytes": 100, "total_bytes": 100})
+                hook({"status": "downloading", "downloaded_bytes": 10, "total_bytes": 100})
             return 0
 
-    monkeypatch.setattr("vidfit.download.yt_dlp.YoutubeDL", _CancelledMidwayYoutubeDL)
+    monkeypatch.setattr("vidfit.download.yt_dlp.YoutubeDL", _TwoStreamYoutubeDL)
+    calls = {"n": 0}
+
+    def cancel_check():
+        calls["n"] += 1
+        return calls["n"] > 1  # let the first hook call through, cancel on the second
+
     with pytest.raises(DownloadFailed):
-        download(
-            "https://example.com/x",
-            tmp_path,
-            use_cookies=False,
-            cancel_check=lambda: True,
-        )
-    assert list(tmp_path.glob("*.part")) == []
+        download("https://example.com/x", tmp_path, use_cookies=False, cancel_check=cancel_check)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_download_cancelled_right_after_the_merge_discards_the_result(tmp_path):
+    # No progress hook fires during the final ffmpeg merge/remux, so a
+    # cancellation landing there is only observable once yt-dlp's call
+    # returns — covered by the extra check after ydl.download([url]).
+    calls = {"n": 0}
+
+    def cancel_check():
+        calls["n"] += 1
+        return calls["n"] > 2  # false during the two progress-hook calls, true right after
+
+    with pytest.raises(DownloadFailed):
+        download("https://example.com/x", tmp_path, use_cookies=False, cancel_check=cancel_check)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("url", ["https://example.com/x", "http://example.com"])
+def test_is_valid_url_accepts_http_and_https(url):
+    assert is_valid_url(url) is True
+
+
+@pytest.mark.parametrize("url", ["", "   ", "not a url", "ftp://example.com/x", "example.com"])
+def test_is_valid_url_rejects_everything_else(url):
+    assert is_valid_url(url) is False
+
+
+# --- real yt-dlp against a local HTTP server: no fake in the way, so
+# these catch what a fake can't — in particular, that the *merged*
+# output's real final path (not an intermediate stream's) is what
+# download() returns, and that downloading the same video twice in a
+# row doesn't trip yt-dlp's "already downloaded" shortcut.
+
+
+@pytest.fixture
+def http_server(tmp_path_factory):
+    served_dir = tmp_path_factory.mktemp("http_root")
+    handler = partial(http.server.SimpleHTTPRequestHandler, directory=str(served_dir))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    try:
+        yield f"http://127.0.0.1:{port}", served_dir
+    finally:
+        server.shutdown()
+        thread.join()
+
+
+@pytest.fixture
+def dash_manifest_url(http_server):
+    base_url, served_dir = http_server
+    sample = served_dir / "_sample.mp4"
+    _make_video(sample, duration=1.0, width=160, height=120, fps=10)
+    subprocess.run(
+        [
+            str(ffmpeg()),
+            "-v",
+            "error",
+            "-y",
+            "-i",
+            str(sample),
+            "-map",
+            "0:v",
+            "-map",
+            "0:a",
+            "-c",
+            "copy",
+            "-f",
+            "dash",
+            "-seg_duration",
+            "10",
+            "-use_timeline",
+            "1",
+            "-use_template",
+            "1",
+            "-adaptation_sets",
+            "id=0,streams=v id=1,streams=a",
+            str(served_dir / "manifest.mpd"),
+        ],
+        check=True,
+    )
+    sample.unlink()
+    return f"{base_url}/manifest.mpd"
+
+
+def test_real_yt_dlp_merges_separate_video_and_audio_into_one_playable_file(
+    monkeypatch, dash_manifest_url, tmp_path
+):
+    monkeypatch.undo()  # use the real yt_dlp.YoutubeDL, not the fake
+    result = download(dash_manifest_url, tmp_path, use_cookies=False)
+    assert result.is_file()
+    assert result.stat().st_size > 0
+    assert result.suffix == ".mp4"
+    # only the merged file remains — no leftover "manifest.f0.mp4" etc.
+    assert [p.name for p in tmp_path.iterdir()] == [result.name]
+
+
+def test_real_yt_dlp_can_download_the_same_video_twice_in_a_row(monkeypatch, dash_manifest_url, tmp_path):
+    monkeypatch.undo()  # use the real yt_dlp.YoutubeDL, not the fake
+    first = download(dash_manifest_url, tmp_path, use_cookies=False)
+    first.rename(tmp_path / "already-moved-aside.mp4")  # make room, keep the dest_dir non-empty
+    second = download(dash_manifest_url, tmp_path, use_cookies=False)
+    assert second.is_file()
+    assert second.stat().st_size > 0

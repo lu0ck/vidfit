@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from vidfit.download import is_valid_url
 from vidfit.download_job import DownloadJobResult
 from vidfit.ffmpeg_path import FfmpegMissing, find_tool
 from vidfit.gui.download_worker import DownloadWorker
@@ -74,6 +75,7 @@ class MainWindow(QMainWindow):
         self._download_worker: DownloadWorker | None = None
         self._download_row_index: int | None = None
         self._download_url: str = ""
+        self._last_download_failed = False
         self._busy = False
         self._done_indices: set[int] = set()
         self._pending_map: list[int] = []
@@ -245,6 +247,14 @@ class MainWindow(QMainWindow):
         if not url:
             return  # nothing to download; nothing was ever "running"
 
+        if not is_valid_url(url):
+            self.file_list.addItem(url)
+            item = self.file_list.item(self.file_list.count() - 1)
+            self._apply_outcome_style(
+                item, url, JobStatus.FAILED, 0, "link inválido — cole uma URL http(s) completa"
+            )
+            return  # fails immediately, visibly, with no network round-trip
+
         self._busy = True
         self.compress_button.setEnabled(False)
         self.download_button.setEnabled(False)
@@ -269,9 +279,9 @@ class MainWindow(QMainWindow):
         self._download_worker.all_done.connect(self._on_download_all_done)
         self._download_thread.start()
 
-    def _on_download_progress(self, fraction: float) -> None:
+    def _on_download_progress(self, phase: str, fraction: float) -> None:
         item = self.file_list.item(self._download_row_index)
-        item.setText(f"{self._download_url} — {fraction * 100:.0f}%")
+        item.setText(f"{self._download_url} — {phase} {fraction * 100:.0f}%")
 
     def _on_download_done(self, result: DownloadJobResult) -> None:
         index = self._download_row_index
@@ -284,6 +294,7 @@ class MainWindow(QMainWindow):
             name = self._download_url
         size_bytes = result.size_bytes if result.size_bytes is not None else 0
         self._apply_outcome_style(item, name, result.status, size_bytes, result.message)
+        self._last_download_failed = result.status is JobStatus.FAILED
 
     def _on_download_all_done(self) -> None:
         if self._download_thread is not None:
@@ -295,7 +306,8 @@ class MainWindow(QMainWindow):
         self.compress_button.setEnabled(True)
         self.download_button.setEnabled(True)
         self.limit_spin.setEnabled(True)
-        self.link_input.clear()
+        if not self._last_download_failed:
+            self.link_input.clear()  # a failed link stays so the user can fix and retry
         self.finished.emit()
 
     def _on_all_done(self) -> None:

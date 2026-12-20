@@ -7,11 +7,12 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
-from vidfit.download_job import run_download_job
+from vidfit.download_job import DownloadJobResult, run_download_job
+from vidfit.job import JobStatus
 
 
 class DownloadWorker(QObject):
-    progress = Signal(float)
+    progress = Signal(str, float)
     done = Signal(object)
     all_done = Signal()
 
@@ -36,15 +37,18 @@ class DownloadWorker(QObject):
         self._current_process = process
 
     def run(self) -> None:
-        result = run_download_job(
-            self.url,
-            self.dest_dir,
-            self.limit_bytes,
-            use_cookies=self.use_cookies,
-            on_progress=self.progress.emit,
-            on_process=self._track_process,
-            cancel_check=lambda: self._cancel_requested,
-        )
+        try:
+            result = run_download_job(
+                self.url,
+                self.dest_dir,
+                self.limit_bytes,
+                use_cookies=self.use_cookies,
+                on_progress=self.progress.emit,
+                on_process=self._track_process,
+                cancel_check=lambda: self._cancel_requested,
+            )
+        except Exception as exc:  # noqa: BLE001 - any failure becomes a FAILED result
+            result = DownloadJobResult(JobStatus.FAILED, self.url, None, None, str(exc))
         self._current_process = None
         self.done.emit(result)
         self.all_done.emit()

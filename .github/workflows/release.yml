@@ -84,7 +84,13 @@ jobs:
         run: dist/vidfit --selftest-yt-dlp
       - name: Sanity-check yt-dlp was bundled into the packaged exe (Windows)
         if: runner.os == 'Windows'
-        run: dist\vidfit.exe --selftest-yt-dlp
+        # A GUI-subsystem exe (console=False) returns control to the shell
+        # immediately; plain `dist\vidfit.exe ...` would make this step
+        # pass regardless of the exe's real exit code. Start-Process -Wait
+        # blocks until it exits and -PassThru lets us read that exit code.
+        run: |
+          $p = Start-Process dist\vidfit.exe -ArgumentList '--selftest-yt-dlp' -Wait -PassThru -NoNewWindow
+          exit $p.ExitCode
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:

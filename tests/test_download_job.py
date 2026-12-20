@@ -44,7 +44,8 @@ def test_run_download_job_forwards_progress_across_both_phases(monkeypatch, big_
         tmp_path,
         1_000_000,
         use_cookies=False,
-        on_progress=seen.append,
+        on_progress=lambda phase, fraction: seen.append((phase, fraction)),
     )
-    assert seen[0] == pytest.approx(0.5)  # end of the download phase, start of compression
-    assert seen[-1] == 1.0
+    assert seen[0] == ("baixando", pytest.approx(1.0))
+    assert seen[-1][0] == "comprimindo"
+    assert seen[-1][1] == pytest.approx(1.0)

@@ -25,7 +25,7 @@ def run_download_job(
     limit_bytes: int,
     *,
     use_cookies: bool,
-    on_progress: Callable[[float], None] | None = None,
+    on_progress: Callable[[str, float], None] | None = None,
     on_process: Callable[[object], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> DownloadJobResult:
@@ -34,7 +34,7 @@ def run_download_job(
             url,
             dest_dir,
             use_cookies=use_cookies,
-            on_progress=(lambda f: on_progress(f * 0.5)) if on_progress else None,
+            on_progress=(lambda f: on_progress("baixando", f)) if on_progress else None,
             cancel_check=cancel_check,
         )
     except DownloadFailed as exc:
@@ -43,7 +43,7 @@ def run_download_job(
     result = run_job(
         downloaded_path,
         limit_bytes,
-        on_progress=(lambda f: on_progress(0.5 + f * 0.5)) if on_progress else None,
+        on_progress=(lambda f: on_progress("comprimindo", f)) if on_progress else None,
         on_process=on_process,
     )
 
