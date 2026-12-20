@@ -5,6 +5,7 @@ description = "Comprime vídeos para caber em um tamanho-alvo, arrastando e solt
 requires-python = ">=3.12"
 dependencies = [
     "PySide6>=6.7",
+    "yt-dlp>=2024.1",
 ]
 
 [project.optional-dependencies]
