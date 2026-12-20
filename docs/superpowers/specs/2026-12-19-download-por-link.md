@@ -44,6 +44,15 @@ um link de um site não suportado simplesmente falha com o erro que o
    depois "comprimindo 60%" se for o caso).
 6. Fechar a janela durante um download cancela ele, do mesmo jeito que já
    cancela uma compressão em andamento hoje.
+7. **Só uma coisa de cada vez.** Baixar e comprimir um lote arrastado
+   nunca rodam ao mesmo tempo — os botões "Baixar" e "Comprimir" ficam
+   desabilitados enquanto qualquer um dos dois estiver em andamento, do
+   mesmo jeito que "Comprimir" já fica desabilitado hoje durante uma
+   compressão. Decisão tomada depois da revisão do design: baixar e
+   comprimir ao mesmo tempo exigiria duas `QThread`s coordenadas, o que
+   multiplica muito a complexidade (e o risco — o modelo de thread atual
+   já levou um bom esforço pra ficar livre de condições de corrida) por
+   um ganho pequeno num app de um usuário só.
 
 ## Configurações (novas)
 
@@ -78,6 +87,34 @@ exige, e distribui junto do executável como qualquer outra lib do projeto.
 O `ffmpeg`/`ffprobe` que o `yt-dlp` usa para mesclar/remuxar é o mesmo que o
 VidFit já traz embutido (`vidfit.ffmpeg_path`), apontado explicitamente —
 não depende de um `ffmpeg` do sistema existir à parte.
+
+**Worker novo, separado do de compressão.** Um `DownloadWorker` próprio
+(mesmo padrão do `CompressWorker` já existente: `QObject` + sinais de
+progresso/resultado, movido pra uma `QThread`) cuida do download e, se
+precisar, chama a mesma função de compressão por dentro, encadeado — sem
+mexer no fluxo de arrastar-e-soltar + botão "Comprimir" que já existe e já
+foi bem testado. A tela só entra em "ocupado" (botões desabilitados) com
+qualquer um dos dois workers rodando.
+
+**Cancelamento sem deixar lixo.** `yt-dlp` não tem um "cancelar" embutido
+como o `Popen.terminate()` que a compressão já usa — a chamada
+`YoutubeDL.download()` é bloqueante. O cancelamento usa um `progress_hook`
+que verifica uma flag (igual ao `_cancel_requested` que o `CompressWorker`
+já tem) e levanta uma exceção pra abortar o download no meio; depois disso,
+qualquer arquivo parcial (`.part`, `.ytdl`) que tenha sobrado na pasta de
+destino é apagado explicitamente. Se o cancelamento chegar bem no fim,
+durante a etapa final de mesclagem de vídeo+áudio pelo `ffmpeg` (rápida e
+não interrompível por fora), a mesclagem termina normalmente e o arquivo
+resultante é apagado logo em seguida — nunca fica um arquivo "baixado com
+sucesso" depois de um cancelamento.
+
+**Empacotamento.** O `yt-dlp` tem centenas de módulos de extração por site,
+que a análise estática do PyInstaller pode não enxergar sozinha — o
+`vidfit.spec` precisa de `--collect-all yt_dlp` (ou o equivalente em
+`hiddenimports`/`collect_submodules`), e o CI passa a testar um download de
+verdade (um vídeo curto e público) contra o executável empacotado, do mesmo
+jeito que já testa o `ffmpeg` baixado antes de publicar uma release — pra
+não repetir o susto do glibc, mas agora no lado do `yt-dlp`.
 
 ## Fora de escopo (v1)
 
