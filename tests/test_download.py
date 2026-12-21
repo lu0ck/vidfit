@@ -58,9 +58,59 @@ def test_download_reports_progress(tmp_path):
     assert progress_values[-1] == 1.0
 
 
-def test_download_passes_firefox_cookies_option_when_requested(tmp_path):
+def test_download_retries_with_cookies_only_after_a_cookieless_attempt_fails(monkeypatch, tmp_path):
+    # Logging in via cookies switches yt-dlp to clients (e.g. the YouTube
+    # "web" client) that need a JS challenge solver this app doesn't bundle,
+    # and that fails outright for videos that never needed a login at all.
+    # So cookies are worth trying only once the cookie-less attempt failed.
+    calls = []
+
+    class _FailsWithoutCookies(_FakeYoutubeDL):
+        def download(self, urls):
+            calls.append(dict(self.opts))
+            if "cookiesfrombrowser" not in self.opts:
+                raise RuntimeError("Requested format is not available")
+            return super().download(urls)
+
+    monkeypatch.setattr("vidfit.download.yt_dlp.YoutubeDL", _FailsWithoutCookies)
+    result = download("https://example.com/x", tmp_path, use_cookies=True)
+    assert result == tmp_path / "video [id123].mp4"
+    assert len(calls) == 2
+    assert "cookiesfrombrowser" not in calls[0]
+    assert calls[1]["cookiesfrombrowser"] == ("firefox",)
+
+
+def test_download_succeeds_without_cookies_never_needing_a_second_attempt(tmp_path):
     download("https://example.com/x", tmp_path, use_cookies=True)
-    assert _FakeYoutubeDL.captured_opts["cookiesfrombrowser"] == ("firefox",)
+    assert "cookiesfrombrowser" not in _FakeYoutubeDL.captured_opts
+
+
+def test_download_raises_when_both_the_cookieless_and_cookie_attempts_fail(monkeypatch, tmp_path):
+    class _AlwaysFails(_FakeYoutubeDL):
+        def download(self, urls):
+            raise RuntimeError("nope")
+
+    monkeypatch.setattr("vidfit.download.yt_dlp.YoutubeDL", _AlwaysFails)
+    with pytest.raises(DownloadFailed):
+        download("https://example.com/x", tmp_path, use_cookies=True)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_download_cancelled_during_the_cookieless_attempt_does_not_retry_with_cookies(monkeypatch, tmp_path):
+    attempts = {"n": 0}
+
+    class _CountingYoutubeDL(_FakeYoutubeDL):
+        def download(self, urls):
+            attempts["n"] += 1
+            for hook in self.opts.get("progress_hooks", []):
+                hook({"status": "downloading", "downloaded_bytes": 50, "total_bytes": 100})
+            return 0
+
+    monkeypatch.setattr("vidfit.download.yt_dlp.YoutubeDL", _CountingYoutubeDL)
+
+    with pytest.raises(DownloadFailed):
+        download("https://example.com/x", tmp_path, use_cookies=True, cancel_check=lambda: True)
+    assert attempts["n"] == 1
 
 
 def test_download_omits_cookies_option_when_not_requested(tmp_path):

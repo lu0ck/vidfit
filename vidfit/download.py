@@ -34,6 +34,36 @@ def download(
     on_progress: Callable[[float], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> Path:
+    try:
+        return _attempt_download(
+            url, dest_dir, use_cookies=False, on_progress=on_progress, cancel_check=cancel_check
+        )
+    except _Cancelled:
+        raise DownloadFailed("download cancelado") from None
+    except DownloadFailed:
+        if not use_cookies:
+            raise
+        # Logging in via cookies makes yt-dlp pick clients (e.g. YouTube's
+        # "web" client) that need a JS challenge solver this app doesn't
+        # bundle, which fails outright even for videos that never needed a
+        # login — so cookies are worth trying only once the cookie-less
+        # attempt has already failed.
+        try:
+            return _attempt_download(
+                url, dest_dir, use_cookies=True, on_progress=on_progress, cancel_check=cancel_check
+            )
+        except _Cancelled:
+            raise DownloadFailed("download cancelado") from None
+
+
+def _attempt_download(
+    url: str,
+    dest_dir: Path,
+    *,
+    use_cookies: bool,
+    on_progress: Callable[[float], None] | None,
+    cancel_check: Callable[[], bool] | None,
+) -> Path:
     # A fresh, private temp dir per call, instead of downloading straight
     # into dest_dir: yt-dlp writes one file per stream (video-only,
     # audio-only) before merging them, and on a repeat download of the
@@ -81,6 +111,9 @@ def download(
     try:
         with yt_dlp.YoutubeDL(options) as ydl:
             ydl.download([url])
+    except _Cancelled:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
     except Exception as exc:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise DownloadFailed(str(exc)) from exc
@@ -92,7 +125,7 @@ def download(
             # there is only observable once yt-dlp's call returns. The
             # merge is left to finish; its result is discarded below
             # instead of being moved into dest_dir.
-            raise DownloadFailed("download cancelado")
+            raise _Cancelled("download cancelado")
         if "path" not in result:
             raise DownloadFailed("o download não produziu um arquivo final")
 

@@ -26,7 +26,10 @@ do limite configurado, comprime automaticamente com o mesmo pipeline acima
   para trocar.
 - **Usar cookies do Firefox** — ligado por padrão, para baixar conteúdo que
   exige login (lê o perfil do Firefox já instalado na máquina); dá para
-  desligar se não tiver Firefox ou quiser baixar só conteúdo público.
+  desligar se não tiver Firefox ou quiser baixar só conteúdo público. Mesmo
+  ligado, o VidFit só usa os cookies se o download sem eles falhar primeiro
+  — a maioria dos vídeos (inclusive no YouTube) não precisa de login, e
+  pedir login sem necessidade pode falhar em alguns sites.
 
 Baixar e comprimir um lote arrastado nunca rodam ao mesmo tempo — é sempre
 uma operação por vez.
