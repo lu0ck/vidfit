@@ -63,6 +63,9 @@ Isso aqui é pra quem só quer usar o programa, sem mexer em código.
   aqui" e clique em **Baixar**. Se o vídeo baixado passar do limite
   configurado, o programa já comprime automaticamente em seguida, sem
   precisar fazer mais nada.
+- Quando um vídeo termina (comprimido ou baixado com sucesso), aparece um
+  botão **Abrir pasta** do lado da linha, que já abre a pasta onde o
+  arquivo foi salvo.
 - O botão **⚙** abre as configurações: lá dá pra escolher em qual pasta
   salvar os downloads (o padrão é a pasta "Downloads" do Windows) e
   ligar/desligar o uso dos cookies do Firefox (necessário só para baixar

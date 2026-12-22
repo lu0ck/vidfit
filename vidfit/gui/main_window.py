@@ -5,8 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterable
 
-from PySide6.QtCore import QSettings, QThread, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
+from PySide6.QtCore import QSettings, QThread, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -226,9 +226,18 @@ class MainWindow(QMainWindow):
         size_bytes = result.size_bytes
         if size_bytes is None:
             size_bytes = self.queue[index].stat().st_size
-        self._apply_outcome_style(item, name, result.status, size_bytes, result.message)
+        reveal_path = result.output if result.output is not None else self.queue[index]
+        self._apply_outcome_style(item, name, result.status, size_bytes, result.message, reveal_path=reveal_path)
 
-    def _apply_outcome_style(self, item, name: str, status: JobStatus, size_bytes: int, message: str) -> None:
+    def _apply_outcome_style(
+        self,
+        item,
+        name: str,
+        status: JobStatus,
+        size_bytes: int,
+        message: str,
+        reveal_path: Path | None = None,
+    ) -> None:
         if status is JobStatus.DONE:
             item.setText(f"✓ {name} — OK, {size_bytes / 1_000_000:.2f} MB")
             item.setForeground(DONE_COLOR)
@@ -238,6 +247,35 @@ class MainWindow(QMainWindow):
         else:
             item.setText(f"✗ {name} — falhou: {message}")
             item.setForeground(FAIL_COLOR)
+
+        if status in (JobStatus.DONE, JobStatus.SKIPPED_ALREADY_SMALL) and reveal_path is not None:
+            self._attach_reveal_button(item, reveal_path)
+
+    def _attach_reveal_button(self, item, path: Path) -> None:
+        row = QWidget()
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(8, 4, 8, 4)
+        label = QLabel(item.text())
+        label.setStyleSheet(f"color: {item.foreground().color().name()};")
+        reveal_button = QPushButton("Abrir pasta")
+        reveal_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        reveal_button.setToolTip("Abrir a pasta onde este arquivo está")
+        reveal_button.clicked.connect(lambda: self._open_containing_folder(path))
+        row_layout.addWidget(label, stretch=1)
+        row_layout.addWidget(reveal_button)
+        # Both are needed: the item's sizeHint controls the row rect the
+        # view reserves, but QListWidget squashes the *widget itself*
+        # back down to its own (text-sized) default height when it's
+        # embedded, regardless of that rect — a fixed height on the
+        # widget is what actually keeps the button from being squeezed
+        # into an unreadable sliver.
+        row_height = row.sizeHint().height()
+        item.setSizeHint(row.sizeHint())
+        row.setFixedHeight(row_height)
+        self.file_list.setItemWidget(item, row)
+
+    def _open_containing_folder(self, path: Path) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
 
     def _start_download(self) -> None:
         if self._busy:
@@ -293,7 +331,7 @@ class MainWindow(QMainWindow):
         else:
             name = self._download_url
         size_bytes = result.size_bytes if result.size_bytes is not None else 0
-        self._apply_outcome_style(item, name, result.status, size_bytes, result.message)
+        self._apply_outcome_style(item, name, result.status, size_bytes, result.message, reveal_path=result.output)
         self._last_download_failed = result.status is JobStatus.FAILED
 
     def _on_download_all_done(self) -> None:

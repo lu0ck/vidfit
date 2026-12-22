@@ -3,7 +3,7 @@ import pytest
 from vidfit.download_job import DownloadJobResult
 from vidfit.ffmpeg_path import FfmpegMissing
 from vidfit.gui.main_window import MainWindow
-from vidfit.job import JobStatus
+from vidfit.job import JobResult, JobStatus
 
 
 def test_compress_button_updates_rows(qtbot, big_video):
@@ -232,3 +232,88 @@ def test_settings_button_opens_the_settings_dialog(qtbot, monkeypatch):
     qtbot.addWidget(w)
     w.settings_button.click()
     assert opened == [True]
+
+
+# --- a finished (compressed or downloaded) row gets a small button that
+# opens its folder in the OS file manager, so using the result doesn't
+# require hunting for it by hand afterwards.
+
+
+def _reveal_button(w, index):
+    from PySide6.QtWidgets import QPushButton
+
+    row_widget = w.file_list.itemWidget(w.file_list.item(index))
+    assert row_widget is not None, "expected a reveal-folder row widget on this item"
+    return row_widget.findChild(QPushButton)
+
+
+def test_a_compressed_file_gets_a_reveal_folder_button(qtbot, tmp_path, monkeypatch):
+    src = tmp_path / "input.mp4"
+    src.write_bytes(b"x")
+    dst = tmp_path / "input (20MB).mp4"
+    dst.write_bytes(b"y")
+
+    opened = []
+    monkeypatch.setattr("vidfit.gui.main_window.QDesktopServices.openUrl", lambda url: opened.append(url))
+
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.add_files([src])
+    w._pending_map = [0]
+    w._on_job_done(0, JobResult(JobStatus.DONE, src, dst, 123, "comprimido com sucesso"))
+
+    _reveal_button(w, 0).click()
+    assert opened[0].toLocalFile() == str(dst.parent)
+
+
+def test_a_skipped_file_gets_a_reveal_folder_button_pointing_at_the_original(
+    qtbot, tmp_path, monkeypatch
+):
+    src = tmp_path / "input.mp4"
+    src.write_bytes(b"x")
+
+    opened = []
+    monkeypatch.setattr("vidfit.gui.main_window.QDesktopServices.openUrl", lambda url: opened.append(url))
+
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.add_files([src])
+    w._pending_map = [0]
+    w._on_job_done(0, JobResult(JobStatus.SKIPPED_ALREADY_SMALL, src, None, None, "já está dentro do limite"))
+
+    _reveal_button(w, 0).click()
+    assert opened[0].toLocalFile() == str(src.parent)
+
+
+def test_a_failed_file_gets_no_reveal_folder_button(qtbot, tmp_path):
+    src = tmp_path / "input.mp4"
+    src.write_bytes(b"x")
+
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.add_files([src])
+    w._pending_map = [0]
+    w._on_job_done(0, JobResult(JobStatus.FAILED, src, None, None, "deu ruim"))
+
+    assert w.file_list.itemWidget(w.file_list.item(0)) is None
+
+
+def test_a_downloaded_file_gets_a_reveal_folder_button(qtbot, tmp_path, monkeypatch):
+    output = tmp_path / "video [id].mp4"
+    output.write_bytes(b"x")
+
+    opened = []
+    monkeypatch.setattr("vidfit.gui.main_window.QDesktopServices.openUrl", lambda url: opened.append(url))
+
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.link_input.setText("https://example.com/x")
+    w._download_row_index = None
+    w.queue.append(output)
+    w._download_row_index = 0
+    w._download_url = "https://example.com/x"
+    w.file_list.addItem("https://example.com/x — baixando 0%")
+    w._on_download_done(DownloadJobResult(JobStatus.DONE, "https://example.com/x", output, 123, "ok"))
+
+    _reveal_button(w, 0).click()
+    assert opened[0].toLocalFile() == str(output.parent)
