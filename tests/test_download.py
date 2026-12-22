@@ -269,6 +269,17 @@ def dash_manifest_url(http_server):
             "1",
             "-adaptation_sets",
             "id=0,streams=v id=1,streams=a",
+            # ffmpeg's own default init/media segment name templates
+            # aren't guaranteed stable across versions (observed to
+            # differ between an older distro ffmpeg and a newer one),
+            # which would otherwise make the manifest reference files
+            # ffmpeg didn't actually write under that name. Pinning both
+            # keeps the manifest and the files it names in sync no
+            # matter which ffmpeg build generated them.
+            "-init_seg_name",
+            "init-stream$RepresentationID$.m4s",
+            "-media_seg_name",
+            "chunk-stream$RepresentationID$-$Number%05d$.m4s",
             str(served_dir / "manifest.mpd"),
         ],
         check=True,

@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from vidfit.download_job import DownloadJobResult
@@ -263,7 +265,7 @@ def test_a_compressed_file_gets_a_reveal_folder_button(qtbot, tmp_path, monkeypa
     w._on_job_done(0, JobResult(JobStatus.DONE, src, dst, 123, "comprimido com sucesso"))
 
     _reveal_button(w, 0).click()
-    assert opened[0].toLocalFile() == str(dst.parent)
+    assert Path(opened[0].toLocalFile()) == dst.parent
 
 
 def test_a_skipped_file_gets_a_reveal_folder_button_pointing_at_the_original(
@@ -282,7 +284,7 @@ def test_a_skipped_file_gets_a_reveal_folder_button_pointing_at_the_original(
     w._on_job_done(0, JobResult(JobStatus.SKIPPED_ALREADY_SMALL, src, None, None, "já está dentro do limite"))
 
     _reveal_button(w, 0).click()
-    assert opened[0].toLocalFile() == str(src.parent)
+    assert Path(opened[0].toLocalFile()) == src.parent
 
 
 def test_a_failed_file_gets_no_reveal_folder_button(qtbot, tmp_path):
@@ -316,4 +318,4 @@ def test_a_downloaded_file_gets_a_reveal_folder_button(qtbot, tmp_path, monkeypa
     w._on_download_done(DownloadJobResult(JobStatus.DONE, "https://example.com/x", output, 123, "ok"))
 
     _reveal_button(w, 0).click()
-    assert opened[0].toLocalFile() == str(output.parent)
+    assert Path(opened[0].toLocalFile()) == output.parent
