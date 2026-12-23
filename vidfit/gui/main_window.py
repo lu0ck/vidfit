@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Iterable
 
 from PySide6.QtCore import QSettings, QThread, Qt, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QFontMetrics, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QMainWindow,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -63,6 +64,45 @@ def _build_icon() -> QIcon:
     return QIcon(pixmap)
 
 
+class _ElidingLabel(QLabel):
+    """A QLabel that shortens its text with "…" to fit its current width,
+    instead of forcing its container to grow — plain QLabel has no such
+    behavior, which is what let a long file name widen a list row past
+    the viewport and force a horizontal scrollbar to reach its button."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        self._full_text = text
+        self.setToolTip(text)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def set_elided_width(self, width: int) -> None:
+        # Set directly from the width the caller already computed for this
+        # row, instead of overriding resizeEvent: an embedded QListWidget
+        # row widget's resize is delivered through the Qt event queue, so a
+        # resizeEvent-driven elide wouldn't apply until the next time the
+        # event loop happens to run.
+        metrics = QFontMetrics(self.font())
+        self.setText(metrics.elidedText(self._full_text, Qt.TextElideMode.ElideRight, width))
+
+
+class _FileList(QListWidget):
+    """A QListWidget that announces its own resizes.
+
+    A row widget attached with setItemWidget() is sized once, when it's
+    attached — Qt never resizes it again on its own when the viewport
+    later changes width (the window being resized, or a vertical
+    scrollbar appearing once the window is actually shown). Re-fitting
+    every reveal-folder row's width needs to know when that happens.
+    """
+
+    resized = Signal()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        super().resizeEvent(event)
+        self.resized.emit()
+
+
 class MainWindow(QMainWindow):
     finished = Signal()
 
@@ -79,6 +119,7 @@ class MainWindow(QMainWindow):
         self._busy = False
         self._done_indices: set[int] = set()
         self._pending_map: list[int] = []
+        self._reveal_rows: list[tuple[object, QWidget, _ElidingLabel, QPushButton]] = []
         self._run_counts: dict[JobStatus, int] = {}
         self.setWindowTitle("VidFit")
         self.setWindowIcon(_build_icon())
@@ -91,6 +132,10 @@ class MainWindow(QMainWindow):
         heading = QLabel("VidFit")
         heading.setObjectName("heading")
 
+        self.clear_button = QPushButton("Limpar histórico")
+        self.clear_button.setObjectName("clearButton")
+        self.clear_button.setCursor(Qt.CursorShape.PointingHandCursor)
+
         self.settings_button = QPushButton("⚙")
         self.settings_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.settings_button.setFixedWidth(36)
@@ -98,10 +143,12 @@ class MainWindow(QMainWindow):
         heading_row = QHBoxLayout()
         heading_row.addWidget(heading)
         heading_row.addStretch()
+        heading_row.addWidget(self.clear_button)
         heading_row.addWidget(self.settings_button)
 
-        self.file_list = QListWidget()
+        self.file_list = _FileList()
         self.file_list.setSpacing(2)
+        self.file_list.resized.connect(self._relayout_reveal_rows)
 
         self.status_label = QLabel("Arraste os vídeos para a lista abaixo.")
         self.status_label.setObjectName("dropHint")
@@ -149,6 +196,7 @@ class MainWindow(QMainWindow):
 
         self.compress_button.clicked.connect(self._start_compress)
         self.download_button.clicked.connect(self._start_download)
+        self.clear_button.clicked.connect(self._clear_history)
         self.settings_button.clicked.connect(self._open_settings)
         self._check_ffmpeg()
 
@@ -163,6 +211,15 @@ class MainWindow(QMainWindow):
 
     def _open_settings(self) -> None:
         SettingsDialog(self.settings, self).exec()
+
+    def _clear_history(self) -> None:
+        self.file_list.clear()  # also drops every setItemWidget row Qt owns
+        self._reveal_rows = []
+        self.queue.clear()
+        self._done_indices.clear()
+        self._pending_map = []
+        self._run_counts = {}
+        self.status_label.setText("Arraste os vídeos para a lista abaixo.")
 
     def limit_bytes(self) -> int:
         return self.limit_spin.value() * 1_000_000
@@ -200,6 +257,7 @@ class MainWindow(QMainWindow):
         self.compress_button.setEnabled(False)
         self.download_button.setEnabled(False)
         self.limit_spin.setEnabled(False)
+        self.clear_button.setEnabled(False)
 
         pending_files = [self.queue[i] for i in self._pending_map]
         self._thread = QThread()
@@ -255,7 +313,7 @@ class MainWindow(QMainWindow):
         row = QWidget()
         row_layout = QHBoxLayout(row)
         row_layout.setContentsMargins(8, 4, 8, 4)
-        label = QLabel(item.text())
+        label = _ElidingLabel(item.text())
         label.setStyleSheet(f"color: {item.foreground().color().name()};")
         reveal_button = QPushButton("Abrir pasta")
         reveal_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -263,16 +321,40 @@ class MainWindow(QMainWindow):
         reveal_button.clicked.connect(lambda: self._open_containing_folder(path))
         row_layout.addWidget(label, stretch=1)
         row_layout.addWidget(reveal_button)
-        # Both are needed: the item's sizeHint controls the row rect the
-        # view reserves, but QListWidget squashes the *widget itself*
-        # back down to its own (text-sized) default height when it's
-        # embedded, regardless of that rect — a fixed height on the
-        # widget is what actually keeps the button from being squeezed
-        # into an unreadable sliver.
-        row_height = row.sizeHint().height()
-        item.setSizeHint(row.sizeHint())
-        row.setFixedHeight(row_height)
+        self._reveal_rows.append((item, row, label, reveal_button))
+        self._size_reveal_row(row, label, reveal_button, item=item)
         self.file_list.setItemWidget(item, row)
+
+    def _size_reveal_row(self, row: QWidget, label: _ElidingLabel, button: QPushButton, *, item=None) -> None:
+        # The row is pinned to the list's own current viewport width (not
+        # its natural, full-text width) so a long file name elides inside
+        # the label instead of widening the row past the viewport and
+        # forcing a horizontal scrollbar just to reach the button. The
+        # viewport's width when a row is first built doesn't match its
+        # real, settled width once the window is actually shown (a
+        # vertical scrollbar reserves space only then) — and it changes
+        # again whenever the window itself is resized — so this is also
+        # re-run from _relayout_reveal_rows whenever the list resizes, not
+        # only once at row-creation time.
+        row_width = self.file_list.viewport().width() or row.sizeHint().width()
+        row_height = row.sizeHint().height()
+        row_layout = row.layout()
+        margins = row_layout.contentsMargins()
+        label_width = row_width - margins.left() - margins.right() - row_layout.spacing() - button.sizeHint().width()
+        label.set_elided_width(max(label_width, 0))
+        row.setFixedSize(row_width, row_height)
+        if item is not None:
+            # The item's sizeHint controls the row rect the view reserves,
+            # but QListWidget squashes the *widget itself* back down to its
+            # own (text-sized) default size when it's embedded, regardless
+            # of that rect — a fixed size on the widget is what actually
+            # keeps the row (and the button inside it) from being squeezed
+            # down.
+            item.setSizeHint(row.size())
+
+    def _relayout_reveal_rows(self) -> None:
+        for item, row, label, button in self._reveal_rows:
+            self._size_reveal_row(row, label, button, item=item)
 
     def _open_containing_folder(self, path: Path) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
@@ -297,6 +379,7 @@ class MainWindow(QMainWindow):
         self.compress_button.setEnabled(False)
         self.download_button.setEnabled(False)
         self.limit_spin.setEnabled(False)
+        self.clear_button.setEnabled(False)
 
         self._download_url = url
         self.queue.append(Path(url))
@@ -344,6 +427,7 @@ class MainWindow(QMainWindow):
         self.compress_button.setEnabled(True)
         self.download_button.setEnabled(True)
         self.limit_spin.setEnabled(True)
+        self.clear_button.setEnabled(True)
         if not self._last_download_failed:
             self.link_input.clear()  # a failed link stays so the user can fix and retry
         self.finished.emit()
@@ -367,6 +451,7 @@ class MainWindow(QMainWindow):
         self.compress_button.setEnabled(True)
         self.download_button.setEnabled(True)
         self.limit_spin.setEnabled(True)
+        self.clear_button.setEnabled(True)
         self.status_label.setText(self._summarize_run())
         self.finished.emit()
 

@@ -319,3 +319,76 @@ def test_a_downloaded_file_gets_a_reveal_folder_button(qtbot, tmp_path, monkeypa
 
     _reveal_button(w, 0).click()
     assert Path(opened[0].toLocalFile()) == output.parent
+
+
+def _reveal_label(w, index):
+    from PySide6.QtWidgets import QLabel
+
+    row_widget = w.file_list.itemWidget(w.file_list.item(index))
+    assert row_widget is not None, "expected a reveal-folder row widget on this item"
+    return row_widget.findChild(QLabel)
+
+
+def test_a_long_file_name_is_elided_instead_of_widening_the_row(qtbot, tmp_path):
+    long_name = "x" * 200 + ".mp4"
+    src = tmp_path / long_name
+    src.write_bytes(b"x")
+    dst = tmp_path / f"{long_name} (20MB).mp4"
+    dst.write_bytes(b"y")
+
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.add_files([src])
+    w._pending_map = [0]
+    w._on_job_done(0, JobResult(JobStatus.DONE, src, dst, 123, "comprimido com sucesso"))
+
+    label = _reveal_label(w, 0)
+    displayed = label.text()
+    full_text = f"✓ {long_name} — OK, 0.00 MB"
+    assert len(displayed) < len(full_text), "a 200-char file name should be elided, not shown in full"
+    assert label.toolTip() == full_text, "the full text should still be available on hover"
+
+
+def test_reveal_row_never_needs_a_horizontal_scrollbar_once_shown(qtbot, tmp_path):
+    # A row built against the viewport's pre-show width used to end up
+    # wider than the real, post-show viewport (a vertical scrollbar and
+    # other chrome only settle in once the window is actually shown),
+    # permanently forcing a horizontal scrollbar just to reach the button.
+    src = tmp_path / "input.mp4"
+    src.write_bytes(b"x")
+    dst = tmp_path / "input (20MB).mp4"
+    dst.write_bytes(b"y")
+
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.add_files([src])
+    w._pending_map = [0]
+    w._on_job_done(0, JobResult(JobStatus.DONE, src, dst, 123, "comprimido com sucesso"))
+
+    w.show()
+    qtbot.waitExposed(w)
+    qtbot.wait(50)
+
+    row = w.file_list.itemWidget(w.file_list.item(0))
+    assert row.width() <= w.file_list.viewport().width()
+
+
+def test_clear_history_button_empties_the_list_and_the_queue(qtbot, sample_video):
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.add_files([sample_video])
+    assert w.file_list.count() == 1
+
+    w.clear_button.click()
+
+    assert w.file_list.count() == 0
+    assert w.queue == []
+
+
+def test_clear_history_button_is_disabled_while_compress_is_running(qtbot, big_video):
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.add_files([big_video])
+    w.compress_button.click()
+    assert w.clear_button.isEnabled() is False
+    w.close()  # cancels the compress run so no thread outlives the test
