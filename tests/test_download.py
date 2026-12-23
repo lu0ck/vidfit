@@ -1,12 +1,10 @@
 import http.server
-import subprocess
 import threading
 from functools import partial
 from pathlib import Path
 
 import pytest
 
-from tests.conftest import _make_video
 from vidfit.download import DownloadFailed, download, is_valid_url
 from vidfit.ffmpeg_path import ffmpeg
 
@@ -240,55 +238,22 @@ def http_server(tmp_path_factory):
         thread.join()
 
 
+DASH_FIXTURES_DIR = Path(__file__).parent / "fixtures" / "dash"
+
+
 @pytest.fixture
 def dash_manifest_url(http_server):
+    # A manifest plus its init/media segments, generated once (by running
+    # ffmpeg's own dash muxer) and committed as static fixture files,
+    # instead of invoking ffmpeg's dash muxer at test time: that muxer
+    # produced a manifest referencing segment files it hadn't actually
+    # written in CI's Windows environment (same ffmpeg version that
+    # worked fine on Linux) — a platform quirk neither reproducible
+    # locally nor worth chasing further, since what these tests exist to
+    # exercise is yt-dlp's own merge behavior, not ffmpeg's dash output.
     base_url, served_dir = http_server
-    sample = served_dir / "_sample.mp4"
-    _make_video(sample, duration=1.0, width=160, height=120, fps=10)
-    subprocess.run(
-        [
-            str(ffmpeg()),
-            "-v",
-            "error",
-            "-y",
-            "-i",
-            str(sample),
-            "-map",
-            "0:v",
-            "-map",
-            "0:a",
-            "-c",
-            "copy",
-            "-f",
-            "dash",
-            "-seg_duration",
-            "10",
-            "-use_timeline",
-            "1",
-            "-use_template",
-            "1",
-            "-adaptation_sets",
-            "id=0,streams=v id=1,streams=a",
-            # ffmpeg's own default init/media segment name templates
-            # aren't guaranteed stable across versions (observed to
-            # differ between an older distro ffmpeg and a newer one),
-            # which would otherwise make the manifest reference files
-            # ffmpeg didn't actually write under that name. Pinning both
-            # keeps the manifest and the files it names in sync no
-            # matter which ffmpeg build generated them.
-            "-init_seg_name",
-            "init-stream$RepresentationID$.m4s",
-            "-media_seg_name",
-            "chunk-stream$RepresentationID$-$Number%05d$.m4s",
-            str(served_dir / "manifest.mpd"),
-        ],
-        check=True,
-    )
-    sample.unlink()
-    produced = sorted(p.name for p in served_dir.iterdir())
-    assert "init-stream0.m4s" in produced, (
-        f"ffmpeg's dash muxer didn't produce the pinned segment names; it wrote: {produced}"
-    )
+    for fixture_file in DASH_FIXTURES_DIR.iterdir():
+        (served_dir / fixture_file.name).write_bytes(fixture_file.read_bytes())
     return f"{base_url}/manifest.mpd"
 
 
