@@ -285,6 +285,10 @@ def dash_manifest_url(http_server):
         check=True,
     )
     sample.unlink()
+    produced = sorted(p.name for p in served_dir.iterdir())
+    assert "init-stream0.m4s" in produced, (
+        f"ffmpeg's dash muxer didn't produce the pinned segment names; it wrote: {produced}"
+    )
     return f"{base_url}/manifest.mpd"
 
 
