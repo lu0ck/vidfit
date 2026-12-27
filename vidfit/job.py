@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -12,6 +13,14 @@ from vidfit.plan import BudgetTooSmall, build_plan
 from vidfit.probe import NotAVideo, probe
 
 RETRY_FILL = 0.88
+
+# ffmpeg's two-pass libx264 encode uses every CPU core by default, so
+# letting several run_job() calls encode at the same time — one per
+# concurrent download, say — can pin the whole machine instead of just
+# this app. Every call goes through here, so one lock covers every
+# caller: encodes queue up and run one at a time, while the rest of
+# run_job (probing, planning) still happens in parallel.
+_ENCODE_LOCK = threading.Lock()
 
 
 class JobStatus(StrEnum):
@@ -66,7 +75,8 @@ def run_job(
     for fill in (0.95, RETRY_FILL):
         try:
             plan = build_plan(info, limit_bytes, fill=fill)
-            encode(src, dst, plan, on_progress=on_progress, on_process=on_process)
+            with _ENCODE_LOCK:
+                encode(src, dst, plan, on_progress=on_progress, on_process=on_process)
         except (BudgetTooSmall, EncodeFailed) as exc:
             dst.unlink(missing_ok=True)
             return JobResult(JobStatus.FAILED, src, None, None, str(exc))

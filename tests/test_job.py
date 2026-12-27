@@ -1,3 +1,7 @@
+import threading
+import time
+
+from vidfit import job as job_module
 from vidfit.job import JobStatus, output_path_for, run_job
 
 
@@ -18,6 +22,46 @@ def test_output_path_does_not_overwrite(tmp_path):
 def test_output_path_is_always_mp4_even_for_non_mp4_sources(tmp_path):
     src = tmp_path / "clipe.webm"
     assert output_path_for(src, 20_000_000).name == "clipe (20MB).mp4"
+
+
+def test_run_job_never_encodes_two_files_at_once(tmp_path, monkeypatch):
+    # Concurrent downloads each run their own compress phase on their own
+    # thread — ffmpeg's two-pass libx264 encode defaults to using every
+    # CPU core on its own, so letting more than one run at the same time
+    # can pin the whole machine instead of just this app. encode() itself
+    # stays single-threaded; run_job is what every caller goes through.
+    limit = 1_000
+    srcs = []
+    for name in ("a.mp4", "b.mp4"):
+        src = tmp_path / name
+        src.write_bytes(b"x" * 2_000)
+        srcs.append(src)
+
+    active = 0
+    peak = 0
+    lock = threading.Lock()
+
+    def fake_encode(src, dst, plan, *, on_progress=None, on_process=None):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.05)
+        dst.write_bytes(b"y" * 10)
+        with lock:
+            active -= 1
+
+    monkeypatch.setattr(job_module, "probe", lambda path: object())
+    monkeypatch.setattr(job_module, "build_plan", lambda info, limit_bytes, *, fill: object())
+    monkeypatch.setattr(job_module, "encode", fake_encode)
+
+    threads = [threading.Thread(target=run_job, args=(src, limit)) for src in srcs]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert peak == 1
 
 
 def test_run_job_compresses_under_the_limit(big_video, tmp_path):

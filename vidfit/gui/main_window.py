@@ -315,6 +315,22 @@ class MainWindow(QMainWindow):
             self._attach_reveal_button(item, reveal_path)
 
     def _attach_reveal_button(self, item, path: Path) -> None:
+        self._attach_action_row(
+            item,
+            "Abrir pasta",
+            lambda: self._open_containing_folder(path),
+            tooltip="Abrir a pasta onde este arquivo está",
+        )
+
+    def _attach_retry_button(self, item, row_index: int, url: str) -> None:
+        self._attach_action_row(
+            item,
+            "Tentar novamente",
+            lambda: self._retry_download(row_index, url),
+            tooltip="Baixar este link de novo",
+        )
+
+    def _attach_action_row(self, item, button_text: str, on_click, *, tooltip: str) -> None:
         row = QWidget()
         row_layout = QHBoxLayout(row)
         row_layout.setContentsMargins(8, 4, 8, 4)
@@ -325,16 +341,16 @@ class MainWindow(QMainWindow):
         dot.setFixedWidth(12)
         label = _ElidingLabel(item.text())
         label.setStyleSheet(f"color: {dot_color};")
-        reveal_button = QPushButton("Abrir pasta")
-        reveal_button.setProperty("variant", "ghost")
-        reveal_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        reveal_button.setToolTip("Abrir a pasta onde este arquivo está")
-        reveal_button.clicked.connect(lambda: self._open_containing_folder(path))
+        button = QPushButton(button_text)
+        button.setProperty("variant", "ghost")
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.setToolTip(tooltip)
+        button.clicked.connect(on_click)
         row_layout.addWidget(dot)
         row_layout.addWidget(label, stretch=1)
-        row_layout.addWidget(reveal_button)
-        self._reveal_rows.append((item, row, label, reveal_button))
-        self._size_reveal_row(row, label, reveal_button, item=item)
+        row_layout.addWidget(button)
+        self._reveal_rows.append((item, row, label, button))
+        self._size_reveal_row(row, label, button, item=item)
         self.file_list.setItemWidget(item, row)
         # Before this, the row had no parent, so it never inherited the
         # window's stylesheet — the button's sizeHint() back then is
@@ -342,7 +358,7 @@ class MainWindow(QMainWindow):
         # than the real styled button. Re-measuring now that it's really
         # in the widget tree is what the first row happened to get for
         # free (a later resize re-triggered this); every row needs it.
-        self._size_reveal_row(row, label, reveal_button, item=item)
+        self._size_reveal_row(row, label, button, item=item)
 
     def _size_reveal_row(self, row: QWidget, label: _ElidingLabel, button: QPushButton, *, item=None) -> None:
         # The row is pinned to the list's own current viewport width (not
@@ -420,12 +436,16 @@ class MainWindow(QMainWindow):
 
         self.queue.append(Path(url))
         row_index = len(self.queue) - 1
+        self.file_list.addItem("")
+        self._queue_or_launch_download(url, row_index)
+        self.link_input.clear()  # free to paste the next link right away
 
+    def _queue_or_launch_download(self, url: str, row_index: int) -> None:
         if len(self._active_downloads) >= self.MAX_CONCURRENT_DOWNLOADS:
-            self.file_list.addItem(f"{url} — na fila")
+            self.file_list.item(row_index).setText(f"{url} — na fila")
             self._pending_downloads.append((url, row_index))
         else:
-            self.file_list.addItem(f"{url} — baixando 0%")
+            self.file_list.item(row_index).setText(f"{url} — baixando 0%")
             self._launch_download(url, row_index)
 
         # Compressing a batch and downloading share ffmpeg and the same
@@ -435,6 +455,13 @@ class MainWindow(QMainWindow):
         self.compress_button.setEnabled(False)
         self.limit_spin.setEnabled(False)
         self.clear_button.setEnabled(False)
+
+    def _retry_download(self, row_index: int, url: str) -> None:
+        item = self.file_list.item(row_index)
+        self.file_list.setItemWidget(item, None)
+        self._reveal_rows = [r for r in self._reveal_rows if r[0] is not item]
+        self._done_indices.discard(row_index)
+        self._queue_or_launch_download(url, row_index)
 
     def _launch_download(self, url: str, row_index: int) -> None:
         thread = QThread()
@@ -484,8 +511,8 @@ class MainWindow(QMainWindow):
             name = url
         size_bytes = result.size_bytes if result.size_bytes is not None else 0
         self._apply_outcome_style(item, name, result.status, size_bytes, result.message, reveal_path=result.output)
-        if result.status is not JobStatus.FAILED and self.link_input.text().strip() == url:
-            self.link_input.clear()  # a failed link stays so the user can fix and retry
+        if result.status is JobStatus.FAILED:
+            self._attach_retry_button(item, row_index, url)
 
     def _on_download_worker_finished(self) -> None:
         row_index, _ = self._row_for_worker(self.sender())

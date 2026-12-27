@@ -331,17 +331,49 @@ def test_invalid_link_fails_immediately_without_starting_a_worker(qtbot):
     assert "inválido" in last_item.text()
 
 
-def test_a_failed_link_stays_in_the_input_so_the_user_can_fix_and_retry(qtbot, monkeypatch):
-    monkeypatch.setattr(
-        "vidfit.gui.download_worker.run_download_job",
-        lambda *a, **k: DownloadJobResult(JobStatus.FAILED, "u", None, None, "deu ruim"),
-    )
+def test_the_link_input_clears_as_soon_as_baixar_is_clicked(qtbot, monkeypatch):
+    # Not after the download finishes: the whole point of letting several
+    # downloads run at once is that the next link can be pasted in right
+    # away, without waiting on the one just submitted.
+    import time
+
+    def fake_job(url, dest_dir, limit_bytes, *, use_cookies, on_progress=None, on_process=None, cancel_check=None):
+        while not cancel_check():
+            time.sleep(0.01)
+        return DownloadJobResult(JobStatus.FAILED, url, None, None, "cancelado")
+
+    monkeypatch.setattr("vidfit.gui.download_worker.run_download_job", fake_job)
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.link_input.setText("https://example.com/x")
+    w.download_button.click()
+
+    try:
+        assert w.link_input.text() == ""
+    finally:
+        w.close()  # cancels the still-running download so no thread outlives the test
+
+
+def test_a_failed_download_gets_a_retry_button_that_tries_the_same_url_again(qtbot, monkeypatch):
+    attempts = []
+
+    def fake_job(url, dest_dir, limit_bytes, *, use_cookies, on_progress=None, on_process=None, cancel_check=None):
+        attempts.append(url)
+        return DownloadJobResult(JobStatus.FAILED, url, None, None, "deu ruim")
+
+    monkeypatch.setattr("vidfit.gui.download_worker.run_download_job", fake_job)
     w = MainWindow()
     qtbot.addWidget(w)
     w.link_input.setText("https://example.com/x")
     with qtbot.waitSignal(w.finished, timeout=5_000):
         w.download_button.click()
-    assert w.link_input.text() == "https://example.com/x"
+
+    assert attempts == ["https://example.com/x"]
+    with qtbot.waitSignal(w.finished, timeout=5_000):
+        _reveal_button(w, 0).click()
+
+    assert attempts == ["https://example.com/x", "https://example.com/x"]
+    assert "falhou" in w.file_list.item(0).text()
 
 
 def test_settings_button_opens_the_settings_dialog(qtbot, monkeypatch):
