@@ -37,6 +37,7 @@ from vidfit.job import JobStatus
 from vidfit.settings import AppSettings
 
 DEFAULT_LIMIT_MB = 20
+MAX_CONCURRENT_DOWNLOADS = 3
 
 
 def _build_icon() -> QIcon:
@@ -105,17 +106,19 @@ class _FileList(QListWidget):
 
 class MainWindow(QMainWindow):
     finished = Signal()
+    MAX_CONCURRENT_DOWNLOADS = MAX_CONCURRENT_DOWNLOADS
 
     def __init__(self, settings: AppSettings | None = None) -> None:
         super().__init__()
         self.settings = settings if settings is not None else AppSettings(QSettings("VidFit", "VidFit"))
         self._thread: QThread | None = None
         self._worker: CompressWorker | None = None
-        self._download_thread: QThread | None = None
-        self._download_worker: DownloadWorker | None = None
-        self._download_row_index: int | None = None
-        self._download_url: str = ""
-        self._last_download_failed = False
+        # Downloads run several at a time, unlike compress's single-flight
+        # batch: keyed by file_list row index, so progress/done signals
+        # from each worker land on the right row regardless of what order
+        # they finish in.
+        self._active_downloads: dict[int, dict] = {}
+        self._pending_downloads: list[tuple[str, int]] = []
         self._busy = False
         self._done_indices: set[int] = set()
         self._pending_map: list[int] = []
@@ -134,9 +137,11 @@ class MainWindow(QMainWindow):
 
         self.clear_button = QPushButton("Limpar histórico")
         self.clear_button.setObjectName("clearButton")
+        self.clear_button.setProperty("variant", "ghost")
         self.clear_button.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self.settings_button = QPushButton("⚙")
+        self.settings_button.setProperty("variant", "ghost")
         self.settings_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.settings_button.setFixedWidth(36)
 
@@ -242,7 +247,7 @@ class MainWindow(QMainWindow):
         event.acceptProposedAction()
 
     def _start_compress(self) -> None:
-        if self._busy:
+        if self._busy or self._active_downloads or self._pending_downloads:
             return  # a run is already in progress; ignore a stray click
 
         self._pending_map = [i for i in range(len(self.queue)) if i not in self._done_indices]
@@ -313,17 +318,31 @@ class MainWindow(QMainWindow):
         row = QWidget()
         row_layout = QHBoxLayout(row)
         row_layout.setContentsMargins(8, 4, 8, 4)
+        row_layout.setSpacing(8)
+        dot_color = item.foreground().color().name()
+        dot = QLabel("●")
+        dot.setStyleSheet(f"color: {dot_color}; font-size: 10px;")
+        dot.setFixedWidth(12)
         label = _ElidingLabel(item.text())
-        label.setStyleSheet(f"color: {item.foreground().color().name()};")
+        label.setStyleSheet(f"color: {dot_color};")
         reveal_button = QPushButton("Abrir pasta")
+        reveal_button.setProperty("variant", "ghost")
         reveal_button.setCursor(Qt.CursorShape.PointingHandCursor)
         reveal_button.setToolTip("Abrir a pasta onde este arquivo está")
         reveal_button.clicked.connect(lambda: self._open_containing_folder(path))
+        row_layout.addWidget(dot)
         row_layout.addWidget(label, stretch=1)
         row_layout.addWidget(reveal_button)
         self._reveal_rows.append((item, row, label, reveal_button))
         self._size_reveal_row(row, label, reveal_button, item=item)
         self.file_list.setItemWidget(item, row)
+        # Before this, the row had no parent, so it never inherited the
+        # window's stylesheet — the button's sizeHint() back then is
+        # Qt's bare default (no QSS padding/border applied yet), shorter
+        # than the real styled button. Re-measuring now that it's really
+        # in the widget tree is what the first row happened to get for
+        # free (a later resize re-triggered this); every row needs it.
+        self._size_reveal_row(row, label, reveal_button, item=item)
 
     def _size_reveal_row(self, row: QWidget, label: _ElidingLabel, button: QPushButton, *, item=None) -> None:
         # The row is pinned to the list's own current viewport width (not
@@ -336,11 +355,35 @@ class MainWindow(QMainWindow):
         # again whenever the window itself is resized — so this is also
         # re-run from _relayout_reveal_rows whenever the list resizes, not
         # only once at row-creation time.
+        row_layout = row.layout()
+        # A freshly built row's layout hasn't had its first activation
+        # pass yet, so sizeHint() can still report a too-small height —
+        # that stale height then gets baked in permanently by
+        # setFixedSize below, squeezing the button's rounded corners into
+        # a box shorter than its own border-radius and corrupting its
+        # paint. Forcing one activation here settles it before anything
+        # reads sizeHint().
+        row_layout.activate()
         row_width = self.file_list.viewport().width() or row.sizeHint().width()
         row_height = row.sizeHint().height()
-        row_layout = row.layout()
         margins = row_layout.contentsMargins()
-        label_width = row_width - margins.left() - margins.right() - row_layout.spacing() - button.sizeHint().width()
+        # Two gaps (dot↔label, label↔button) plus the status dot's own
+        # fixed width, since the row is now dot + label + button. A
+        # fixed-width widget's sizeHint() can still report its unclamped
+        # natural size, so prefer the fixed width when one is set.
+        def _effective_width(widget: QWidget) -> int:
+            if widget.minimumWidth() == widget.maximumWidth() and widget.minimumWidth() > 0:
+                return widget.minimumWidth()
+            return widget.sizeHint().width()
+
+        other_widths = sum(
+            _effective_width(row_layout.itemAt(i).widget())
+            for i in range(row_layout.count())
+            if row_layout.itemAt(i).widget() is not label
+        )
+        label_width = (
+            row_width - margins.left() - margins.right() - row_layout.spacing() * (row_layout.count() - 1) - other_widths
+        )
         label.set_elided_width(max(label_width, 0))
         row.setFixedSize(row_width, row_height)
         if item is not None:
@@ -361,7 +404,7 @@ class MainWindow(QMainWindow):
 
     def _start_download(self) -> None:
         if self._busy:
-            return  # a run is already in progress; ignore a stray click
+            return  # a compress batch is running; downloads wait for it
 
         url = self.link_input.text().strip()
         if not url:
@@ -375,61 +418,91 @@ class MainWindow(QMainWindow):
             )
             return  # fails immediately, visibly, with no network round-trip
 
-        self._busy = True
+        self.queue.append(Path(url))
+        row_index = len(self.queue) - 1
+
+        if len(self._active_downloads) >= self.MAX_CONCURRENT_DOWNLOADS:
+            self.file_list.addItem(f"{url} — na fila")
+            self._pending_downloads.append((url, row_index))
+        else:
+            self.file_list.addItem(f"{url} — baixando 0%")
+            self._launch_download(url, row_index)
+
+        # Compressing a batch and downloading share ffmpeg and the same
+        # queue/_done_indices bookkeeping, so they stay mutually exclusive —
+        # but downloads don't block each other: the button stays enabled so
+        # another link can be queued while others are still running.
         self.compress_button.setEnabled(False)
-        self.download_button.setEnabled(False)
         self.limit_spin.setEnabled(False)
         self.clear_button.setEnabled(False)
 
-        self._download_url = url
-        self.queue.append(Path(url))
-        self._download_row_index = len(self.queue) - 1
-        self.file_list.addItem(f"{url} — baixando 0%")
-
-        self._download_thread = QThread()
-        self._download_worker = DownloadWorker(
+    def _launch_download(self, url: str, row_index: int) -> None:
+        thread = QThread()
+        worker = DownloadWorker(
             url,
             self.settings.download_dir,
             self.limit_bytes(),
             use_cookies=self.settings.use_firefox_cookies,
         )
-        self._download_worker.moveToThread(self._download_thread)
-        self._download_thread.started.connect(self._download_worker.run)
-        self._download_worker.progress.connect(self._on_download_progress)
-        self._download_worker.done.connect(self._on_download_done)
-        self._download_worker.all_done.connect(self._on_download_all_done)
-        self._download_thread.start()
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        # Connected as plain bound methods, not lambdas: PySide6 can only
+        # tell a cross-thread signal needs queuing — instead of calling
+        # straight into this (GUI-thread) object from the worker's own
+        # thread, which Qt aborts on — when the slot is a bound method of
+        # a QObject it can inspect for thread affinity. A lambda has no
+        # such affinity, so the worker's row/url travel via self.sender()
+        # and this lookup table instead of closure arguments.
+        worker.progress.connect(self._on_download_progress)
+        worker.done.connect(self._on_download_done)
+        worker.all_done.connect(self._on_download_worker_finished)
+        self._active_downloads[row_index] = {"thread": thread, "worker": worker, "url": url}
+        thread.start()
+
+    def _row_for_worker(self, worker: DownloadWorker) -> tuple[int, str]:
+        for row_index, job in self._active_downloads.items():
+            if job["worker"] is worker:
+                return row_index, job["url"]
+        raise LookupError("signal from a download worker that isn't tracked as active")
 
     def _on_download_progress(self, phase: str, fraction: float) -> None:
-        item = self.file_list.item(self._download_row_index)
-        item.setText(f"{self._download_url} — {phase} {fraction * 100:.0f}%")
+        row_index, url = self._row_for_worker(self.sender())
+        item = self.file_list.item(row_index)
+        item.setText(f"{url} — {phase} {fraction * 100:.0f}%")
 
     def _on_download_done(self, result: DownloadJobResult) -> None:
-        index = self._download_row_index
-        self._done_indices.add(index)
-        item = self.file_list.item(index)
+        row_index, url = self._row_for_worker(self.sender())
+        self._apply_download_result(row_index, url, result)
+
+    def _apply_download_result(self, row_index: int, url: str, result: DownloadJobResult) -> None:
+        self._done_indices.add(row_index)
+        item = self.file_list.item(row_index)
         if result.output is not None:
-            self.queue[index] = result.output
+            self.queue[row_index] = result.output
             name = result.output.name
         else:
-            name = self._download_url
+            name = url
         size_bytes = result.size_bytes if result.size_bytes is not None else 0
         self._apply_outcome_style(item, name, result.status, size_bytes, result.message, reveal_path=result.output)
-        self._last_download_failed = result.status is JobStatus.FAILED
-
-    def _on_download_all_done(self) -> None:
-        if self._download_thread is not None:
-            self._download_thread.quit()
-            self._download_thread.wait()
-            self._download_thread = None
-        self._download_worker = None
-        self._busy = False
-        self.compress_button.setEnabled(True)
-        self.download_button.setEnabled(True)
-        self.limit_spin.setEnabled(True)
-        self.clear_button.setEnabled(True)
-        if not self._last_download_failed:
+        if result.status is not JobStatus.FAILED and self.link_input.text().strip() == url:
             self.link_input.clear()  # a failed link stays so the user can fix and retry
+
+    def _on_download_worker_finished(self) -> None:
+        row_index, _ = self._row_for_worker(self.sender())
+        job = self._active_downloads.pop(row_index, None)
+        if job is not None:
+            job["thread"].quit()
+            job["thread"].wait()
+
+        if self._pending_downloads:
+            next_url, next_index = self._pending_downloads.pop(0)
+            self.file_list.item(next_index).setText(f"{next_url} — baixando 0%")
+            self._launch_download(next_url, next_index)
+
+        if not self._active_downloads and not self._pending_downloads:
+            self.compress_button.setEnabled(True)
+            self.limit_spin.setEnabled(True)
+            self.clear_button.setEnabled(True)
         self.finished.emit()
 
     def _on_all_done(self) -> None:
@@ -477,9 +550,12 @@ class MainWindow(QMainWindow):
             if self._thread is not None:
                 self._thread.quit()
                 self._thread.wait(15_000)
-            if self._download_worker is not None:
-                self._download_worker.cancel()
-            if self._download_thread is not None:
-                self._download_thread.quit()
-                self._download_thread.wait(15_000)
+        # Ask every still-running download to stop before waiting on any of
+        # them: they cancel concurrently that way, instead of each one
+        # serially eating its own slice of the wait.
+        for job in self._active_downloads.values():
+            job["worker"].cancel()
+        for job in self._active_downloads.values():
+            job["thread"].quit()
+            job["thread"].wait(15_000)
         event.accept()

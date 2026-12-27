@@ -182,6 +182,123 @@ def test_compress_button_disabled_while_download_is_running(qtbot, monkeypatch, 
     w.close()  # cancels the download so the test doesn't hang
 
 
+# A fake run_download_job (not DownloadWorker.run itself, which PySide6
+# can't deliver cross-thread signals to correctly once it's monkeypatched
+# post-hoc — every worker ends up serialized onto one real OS thread
+# no matter how many QThreads are started) that blocks until cancelled,
+# tracking which URLs actually started.
+def _blocking_job(starts):
+    def fake_job(url, dest_dir, limit_bytes, *, use_cookies, on_progress=None, on_process=None, cancel_check=None):
+        import time
+
+        starts.append(url)
+        while not cancel_check():
+            time.sleep(0.01)
+        return DownloadJobResult(JobStatus.FAILED, url, None, None, "cancelado")
+
+    return fake_job
+
+
+def test_two_downloads_can_run_at_the_same_time(qtbot, monkeypatch):
+    starts = []
+    monkeypatch.setattr("vidfit.gui.download_worker.run_download_job", _blocking_job(starts))
+    w = MainWindow()
+    qtbot.addWidget(w)
+
+    w.link_input.setText("https://example.com/a")
+    w.download_button.click()
+    w.link_input.setText("https://example.com/b")
+    w.download_button.click()
+
+    try:
+        qtbot.waitUntil(lambda: sorted(starts) == ["https://example.com/a", "https://example.com/b"], timeout=2000)
+        # Starting a second download doesn't block the button for a third one.
+        assert w.download_button.isEnabled() is True
+    finally:
+        w.close()  # cancels both downloads so no thread outlives the test
+
+
+def test_downloads_beyond_the_concurrency_cap_are_queued(qtbot, monkeypatch):
+    starts = []
+    monkeypatch.setattr("vidfit.gui.download_worker.run_download_job", _blocking_job(starts))
+    w = MainWindow()
+    qtbot.addWidget(w)
+
+    for i in range(MainWindow.MAX_CONCURRENT_DOWNLOADS + 1):
+        w.link_input.setText(f"https://example.com/{i}")
+        w.download_button.click()
+
+    try:
+        qtbot.waitUntil(lambda: len(starts) == MainWindow.MAX_CONCURRENT_DOWNLOADS, timeout=2000)
+        last_item_text = w.file_list.item(w.file_list.count() - 1).text()
+        assert "na fila" in last_item_text
+    finally:
+        w.close()  # cancels every running download so no thread outlives the test
+
+
+def test_a_queued_download_starts_once_a_running_one_finishes(qtbot, monkeypatch):
+    import threading
+    import time
+
+    finish_me = "https://example.com/finish-me"
+    queued_url = "https://example.com/queued"
+    starts = []
+    finish_now = threading.Event()
+
+    def fake_job(url, dest_dir, limit_bytes, *, use_cookies, on_progress=None, on_process=None, cancel_check=None):
+        starts.append(url)
+        if url == finish_me:
+            finish_now.wait(timeout=5)
+            return DownloadJobResult(JobStatus.SKIPPED_ALREADY_SMALL, url, None, 0, "ok")
+        while not cancel_check():
+            time.sleep(0.01)
+        return DownloadJobResult(JobStatus.FAILED, url, None, None, "cancelado")
+
+    monkeypatch.setattr("vidfit.gui.download_worker.run_download_job", fake_job)
+    w = MainWindow()
+    qtbot.addWidget(w)
+
+    urls = [f"https://example.com/{i}" for i in range(MainWindow.MAX_CONCURRENT_DOWNLOADS)]
+    urls[0] = finish_me
+    for url in urls:
+        w.link_input.setText(url)
+        w.download_button.click()
+    w.link_input.setText(queued_url)
+    w.download_button.click()
+
+    try:
+        qtbot.waitUntil(lambda: len(starts) == len(urls), timeout=2000)
+        assert queued_url not in starts
+        finish_now.set()  # let the running job finish normally
+        qtbot.waitUntil(lambda: queued_url in starts, timeout=2000)
+    finally:
+        w.close()  # cancels every still-running download so no thread outlives the test
+
+
+def test_closing_the_window_cancels_every_active_download(qtbot, monkeypatch):
+    import time
+
+    cancelled = []
+
+    def fake_job(url, dest_dir, limit_bytes, *, use_cookies, on_progress=None, on_process=None, cancel_check=None):
+        while not cancel_check():
+            time.sleep(0.01)
+        cancelled.append(url)
+        return DownloadJobResult(JobStatus.FAILED, url, None, None, "cancelado")
+
+    monkeypatch.setattr("vidfit.gui.download_worker.run_download_job", fake_job)
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.link_input.setText("https://example.com/a")
+    w.download_button.click()
+    w.link_input.setText("https://example.com/b")
+    w.download_button.click()
+    qtbot.wait(200)
+
+    w.close()
+    qtbot.waitUntil(lambda: sorted(cancelled) == ["https://example.com/a", "https://example.com/b"], timeout=2000)
+
+
 def test_a_successful_download_appears_in_the_file_list(qtbot, monkeypatch, sample_video, tmp_path):
     monkeypatch.setattr(
         "vidfit.gui.download_worker.run_download_job",
@@ -309,24 +426,22 @@ def test_a_downloaded_file_gets_a_reveal_folder_button(qtbot, tmp_path, monkeypa
 
     w = MainWindow()
     qtbot.addWidget(w)
-    w.link_input.setText("https://example.com/x")
-    w._download_row_index = None
     w.queue.append(output)
-    w._download_row_index = 0
-    w._download_url = "https://example.com/x"
     w.file_list.addItem("https://example.com/x — baixando 0%")
-    w._on_download_done(DownloadJobResult(JobStatus.DONE, "https://example.com/x", output, 123, "ok"))
+    w._apply_download_result(
+        0, "https://example.com/x", DownloadJobResult(JobStatus.DONE, "https://example.com/x", output, 123, "ok")
+    )
 
     _reveal_button(w, 0).click()
     assert Path(opened[0].toLocalFile()) == output.parent
 
 
 def _reveal_label(w, index):
-    from PySide6.QtWidgets import QLabel
+    from vidfit.gui.main_window import _ElidingLabel
 
     row_widget = w.file_list.itemWidget(w.file_list.item(index))
     assert row_widget is not None, "expected a reveal-folder row widget on this item"
-    return row_widget.findChild(QLabel)
+    return row_widget.findChild(_ElidingLabel)
 
 
 def test_a_long_file_name_is_elided_instead_of_widening_the_row(qtbot, tmp_path):
@@ -371,6 +486,63 @@ def test_reveal_row_never_needs_a_horizontal_scrollbar_once_shown(qtbot, tmp_pat
 
     row = w.file_list.itemWidget(w.file_list.item(0))
     assert row.width() <= w.file_list.viewport().width()
+
+
+def test_second_reveal_row_gets_the_same_height_as_the_first(qtbot, tmp_path):
+    # A row widget is built with no parent yet, so its first height
+    # measurement happens before it inherits the window's stylesheet —
+    # the button's sizeHint() at that point is Qt's bare, unstyled
+    # default, shorter than the real padded button. A first row got this
+    # fixed for free (a later window resize re-measured it); a second
+    # row with nothing to trigger a resize kept the too-small height,
+    # squeezing its button's rounded corners and corrupting its paint.
+    src1 = tmp_path / "a.mp4"
+    src1.write_bytes(b"x")
+    dst1 = tmp_path / "a (20MB).mp4"
+    dst1.write_bytes(b"y")
+    src2 = tmp_path / "b.mp4"
+    src2.write_bytes(b"x")
+
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.add_files([src1])
+    w._pending_map = [0]
+    w._on_job_done(0, JobResult(JobStatus.DONE, src1, dst1, 123, "comprimido com sucesso"))
+
+    w.add_files([src2])
+    w._pending_map = [1]
+    w._on_job_done(0, JobResult(JobStatus.SKIPPED_ALREADY_SMALL, src2, src2, 456, "já estava pequeno"))
+
+    row1 = w.file_list.itemWidget(w.file_list.item(0))
+    row2 = w.file_list.itemWidget(w.file_list.item(1))
+    assert row2.height() == row1.height()
+
+
+def test_reveal_row_still_fits_once_more_rows_trigger_a_scrollbar(qtbot, tmp_path):
+    # Adding enough rows to make a vertical scrollbar appear shrinks the
+    # viewport's width without the window itself resizing — _FileList's
+    # own resizeEvent never fires for that, only its viewport's does, so
+    # an earlier row sized before the scrollbar appeared used to stay
+    # wider than the now-narrower viewport.
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.resize(640, 220)  # short enough that ~10 rows need a scrollbar
+    w.show()
+    qtbot.waitExposed(w)
+
+    for i in range(10):
+        src = tmp_path / f"video_{i}.mp4"
+        src.write_bytes(b"x")
+        dst = tmp_path / f"video_{i} (20MB).mp4"
+        dst.write_bytes(b"y")
+        w.add_files([src])
+        w._pending_map = [i]
+        w._on_job_done(0, JobResult(JobStatus.DONE, src, dst, 123, "comprimido com sucesso"))
+
+    qtbot.wait(50)
+    for i in range(10):
+        row = w.file_list.itemWidget(w.file_list.item(i))
+        assert row.width() <= w.file_list.viewport().width()
 
 
 def test_clear_history_button_empties_the_list_and_the_queue(qtbot, sample_video):
